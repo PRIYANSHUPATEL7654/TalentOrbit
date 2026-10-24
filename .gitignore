@@ -1,0 +1,56 @@
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python virtual environments
+.venv/
+venv/
+env/
+
+# Python cache and generated files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Frontend dependencies and build output
+node_modules/
+dist/
+coverage/
+
+# Local databases and uploaded candidate data
+*.sqlite
+*.sqlite3
+uploads/
+private_uploads/
+
+# Firebase and Google credentials
+service-account*.json
+firebase-adminsdk-*.json
+credentials.json
+token.json
+token.pickle
+
+# Logs and temporary files
+*.log
+tmp/
+temp/
+
+# IDE and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Test and browser automation artifacts
+playwright-report/
+test-results/
+
+# Generated secrets and certificates
+*.pem
+*.key
