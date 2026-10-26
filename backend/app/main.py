@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     app_name: str = "TalentOrbit"
     app_version: str = "0.1.0"
     frontend_url: str = "http://localhost:5173"
+    database_url: str
 
     model_config = SettingsConfigDict(
         env_file=".env",
