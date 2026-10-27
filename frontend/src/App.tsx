@@ -1,259 +1,357 @@
 
+import { useEffect, useState } from "react";
 import {
-  Activity,
-  ArrowUpRight,
-  BriefcaseBusiness,
-  CalendarDays,
-  CheckCircle2,
-  CircleUserRound,
-  Clock3,
-  Orbit,
-  Users,
-} from "lucide-react";
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User as FirebaseUser,
+} from "firebase/auth";
+import { LogOut, RefreshCw } from "lucide-react";
 
-const metrics = [
-  {
-    label: "Active job openings",
-    value: "12",
-    note: "Illustrative development data",
-    icon: BriefcaseBusiness,
-  },
-  {
-    label: "Candidates in pipeline",
-    value: "248",
-    note: "Illustrative development data",
-    icon: Users,
-  },
-  {
-    label: "Interviews scheduled",
-    value: "18",
-    note: "Illustrative development data",
-    icon: CalendarDays,
-  },
-  {
-    label: "Pending HR actions",
-    value: "07",
-    note: "Illustrative development data",
-    icon: Clock3,
-  },
-];
+import { auth, googleProvider } from "./lib/firebase";
+import AuthPage, { type AuthFormData } from "./AuthPage";
+import Dashboard from "./Dashboard";
 
-const stages = [
-  { label: "Resume review", count: 86, width: "78%" },
-  { label: "Assessment", count: 54, width: "55%" },
-  { label: "Interview", count: 32, width: "36%" },
-  { label: "Offer", count: 14, width: "20%" },
-];
+type Profile = {
+  id: number;
+  email: string;
+  full_name: string;
+  role: string;
+  is_active: boolean;
+};
+
+type ProfileResponse = {
+  authenticated: boolean;
+  approved: boolean;
+  message?: string;
+  user: Profile;
+};
+
+type AuthStatus =
+  | "checking"
+  | "signed-out"
+  | "loading-profile"
+  | "approved"
+  | "pending"
+  | "error";
+
+const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
+
+function getAuthErrorMessage(error: unknown): string {
+  const code =
+    typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      typeof error.code === "string"
+      ? error.code
+      : "";
+
+  const messages: Record<string, string> = {
+    "auth/email-already-in-use":
+      "An account already exists for this email. Try signing in instead.",
+    "auth/invalid-credential":
+      "The email or password is incorrect.",
+    "auth/invalid-email":
+      "Enter a valid email address.",
+    "auth/weak-password":
+      "Choose a stronger password with at least 6 characters.",
+    "auth/popup-closed-by-user":
+      "The Google sign-in window was closed before completing sign-in.",
+    "auth/popup-blocked":
+      "Your browser blocked the Google sign-in window. Allow pop-ups and try again.",
+    "auth/unauthorized-domain":
+      "This domain is not authorized in Firebase Authentication. Add localhost in Firebase Console.",
+    "auth/operation-not-allowed":
+      "This sign-in method is not enabled in Firebase Authentication.",
+    "auth/network-request-failed":
+      "A network error occurred. Check your internet connection and try again.",
+    "auth/too-many-requests":
+      "Too many attempts were made. Wait a while before trying again.",
+  };
+
+  if (messages[code]) {
+    return messages[code];
+  }
+
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+
+  return "Authentication failed. Please try again.";
+}
 
 function App() {
-  return (
-    <div className="min-h-screen bg-slate-50 text-slate-800">
-      <aside className="fixed inset-y-0 left-0 hidden w-64 border-r border-slate-200 bg-white lg:flex lg:flex-col">
-        <div className="flex h-20 items-center gap-3 border-b border-slate-100 px-6">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orbit-600 text-white">
-            <Orbit size={24} />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold tracking-tight text-slate-900">
-              TalentOrbit
-            </h1>
-            <p className="text-xs text-slate-500">
-              Recruitment workspace
-            </p>
-          </div>
-        </div>
+  const [status, setStatus] = useState<AuthStatus>("checking");
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
 
-        <nav className="flex-1 space-y-2 px-4 py-6">
-          <p className="mb-3 px-3 text-xs font-semibold uppercase tracking-wider text-slate-400">
-            Workspace
+  async function loadBackendProfile(user: FirebaseUser) {
+    setStatus("loading-profile");
+    setAuthError(null);
+
+    try {
+      const token = await user.getIdToken();
+
+      const response = await fetch(`${API_BASE_URL}/api/v1/auth/me`, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      const result = (await response.json()) as
+        | ProfileResponse
+        | { detail?: string };
+
+      if (!response.ok) {
+        const detail =
+          "detail" in result && typeof result.detail === "string"
+            ? result.detail
+            : `The backend returned HTTP ${response.status}.`;
+
+        throw new Error(detail);
+      }
+
+      const data = result as ProfileResponse;
+      setProfile(data.user);
+      setStatus(data.approved ? "approved" : "pending");
+    } catch (error) {
+      setAuthError(
+        error instanceof Error
+          ? `Could not verify your TalentOrbit profile: ${error.message}`
+          : "Could not contact the TalentOrbit backend.",
+      );
+      setStatus("error");
+    }
+  }
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      setProfile(null);
+      setAuthError(null);
+
+      if (!user) {
+        setStatus("signed-out");
+        return;
+      }
+
+      await loadBackendProfile(user);
+    });
+
+    return unsubscribe;
+  }, []);
+
+  async function handleEmailSubmit(
+    data: AuthFormData,
+    mode: "login" | "register",
+  ) {
+    setBusy(true);
+    setAuthError(null);
+
+    try {
+      if (mode === "login") {
+        await signInWithEmailAndPassword(auth, data.email, data.password);
+      } else {
+        const credential = await createUserWithEmailAndPassword(
+          auth,
+          data.email,
+          data.password,
+        );
+
+        if (data.fullName) {
+          await updateProfile(credential.user, {
+            displayName: data.fullName,
+          });
+          await credential.user.getIdToken(true);
+        }
+      }
+    } catch (error) {
+      setAuthError(getAuthErrorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGoogleSignIn() {
+    setBusy(true);
+    setAuthError(null);
+
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      setAuthError(getAuthErrorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSignOut() {
+    setBusy(true);
+
+    try {
+      await signOut(auth);
+      setProfile(null);
+      setAuthError(null);
+      setStatus("signed-out");
+    } catch (error) {
+      setAuthError(getAuthErrorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (status === "checking" || status === "loading-profile") {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-950 px-4 text-white">
+        <div className="text-center">
+          <div className="mx-auto mb-4 h-10 w-10 animate-spin rounded-full border-4 border-white/20 border-t-white" />
+          <p className="text-sm text-slate-200">
+            {status === "checking"
+              ? "Checking your session..."
+              : "Verifying your TalentOrbit access..."}
           </p>
-          <a
-            href="#overview"
-            className="flex items-center gap-3 rounded-xl bg-orbit-50 px-3 py-3 font-medium text-orbit-700"
-          >
-            <Activity size={19} />
-            Dashboard
-          </a>
-          <div className="flex items-center gap-3 rounded-xl px-3 py-3 text-slate-500">
-            <BriefcaseBusiness size={19} />
-            Jobs
-          </div>
-          <div className="flex items-center gap-3 rounded-xl px-3 py-3 text-slate-500">
-            <Users size={19} />
-            Candidates
-          </div>
-          <div className="flex items-center gap-3 rounded-xl px-3 py-3 text-slate-500">
-            <CalendarDays size={19} />
-            Assessments
-          </div>
-          <div className="flex items-center gap-3 rounded-xl px-3 py-3 text-slate-500">
-            <CheckCircle2 size={19} />
-            Offers & joining
-          </div>
-        </nav>
-
-        <div className="border-t border-slate-100 p-5">
-          <div className="rounded-xl bg-slate-50 p-4">
-            <p className="text-sm font-semibold text-slate-700">
-              Talent Intelligence
-            </p>
-            <p className="mt-1 text-xs leading-5 text-slate-500">
-              AI-assisted insights for informed recruitment decisions.
-            </p>
-          </div>
-        </div>
-      </aside>
-
-      <main className="lg:pl-64" id="overview">
-        <header className="flex min-h-20 items-center justify-between border-b border-slate-200 bg-white px-5 sm:px-8">
-          <div>
-            <p className="text-sm text-slate-500">Recruitment workspace</p>
-            <h2 className="text-lg font-semibold text-slate-900">
-              Overview
-            </h2>
-          </div>
-          <div className="flex items-center gap-3">
-            <div className="hidden text-right sm:block">
-              <p className="text-sm font-semibold">HR Administrator</p>
-              <p className="text-xs text-slate-500">Development preview</p>
-            </div>
-            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-orbit-50 text-orbit-700">
-              <CircleUserRound size={23} />
-            </div>
-          </div>
-        </header>
-
-        <div className="mx-auto max-w-7xl space-y-8 p-5 sm:p-8">
-          <section className="overflow-hidden rounded-2xl bg-gradient-to-r from-slate-950 via-blue-950 to-orbit-700 p-7 text-white sm:p-10">
-            <div className="max-w-2xl">
-              <p className="text-sm font-medium text-blue-200">
-                RECRUIT SMARTER. HIRE BETTER.
-              </p>
-              <h3 className="mt-3 text-3xl font-bold tracking-tight sm:text-4xl">
-                Your recruitment journey, in one place.
-              </h3>
-              <p className="mt-4 max-w-xl text-sm leading-6 text-blue-100 sm:text-base">
-                Manage openings, track candidates and bring structure
-                to every stage of recruitment with TalentOrbit.
-              </p>
-              <div className="mt-6 inline-flex items-center gap-2 rounded-lg bg-white/10 px-4 py-2 text-sm">
-                <Activity size={17} />
-                Foundation setup in progress
-              </div>
-            </div>
-          </section>
-
-          <section>
-            <div className="mb-4">
-              <h3 className="text-lg font-semibold text-slate-900">
-                Recruitment snapshot
-              </h3>
-              <p className="mt-1 text-sm text-slate-500">
-                Illustrative figures for the initial UI preview.
-              </p>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-              {metrics.map((metric) => {
-                const Icon = metric.icon;
-
-                return (
-                  <article
-                    key={metric.label}
-                    className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="rounded-xl bg-orbit-50 p-3 text-orbit-600">
-                        <Icon size={21} />
-                      </div>
-                      <ArrowUpRight
-                        size={18}
-                        className="text-slate-400"
-                      />
-                    </div>
-                    <p className="mt-5 text-sm text-slate-500">
-                      {metric.label}
-                    </p>
-                    <p className="mt-1 text-3xl font-bold tracking-tight text-slate-900">
-                      {metric.value}
-                    </p>
-                    <p className="mt-2 text-xs text-slate-400">
-                      {metric.note}
-                    </p>
-                  </article>
-                );
-              })}
-            </div>
-          </section>
-
-          <section className="grid gap-6 xl:grid-cols-2">
-            <article className="rounded-2xl border border-slate-200 bg-white p-6">
-              <div className="mb-6">
-                <h3 className="font-semibold text-slate-900">
-                  Recruitment pipeline
-                </h3>
-                <p className="mt-1 text-sm text-slate-500">
-                  Illustrative stage distribution.
-                </p>
-              </div>
-
-              <div className="space-y-5">
-                {stages.map((stage) => (
-                  <div key={stage.label}>
-                    <div className="mb-2 flex justify-between text-sm">
-                      <span className="text-slate-600">{stage.label}</span>
-                      <span className="font-semibold text-slate-900">
-                        {stage.count}
-                      </span>
-                    </div>
-                    <div className="h-2 overflow-hidden rounded-full bg-slate-100">
-                      <div
-                        className="h-full rounded-full bg-orbit-500"
-                        style={{ width: stage.width }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </article>
-
-            <article className="rounded-2xl border border-slate-200 bg-white p-6">
-              <div className="mb-5">
-                <h3 className="font-semibold text-slate-900">
-                  System readiness
-                </h3>
-                <p className="mt-1 text-sm text-slate-500">
-                  Initial development milestones.
-                </p>
-              </div>
-
-              <div className="space-y-4">
-                {[
-                  ["Frontend foundation", "UI preview"],
-                  ["Backend API", "Initial setup"],
-                  ["Database", "Pending setup"],
-                  ["Authentication", "Pending setup"],
-                ].map(([name, status]) => (
-                  <div
-                    key={name}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 p-4"
-                  >
-                    <span className="text-sm font-medium">{name}</span>
-                    <span className="rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-600">
-                      {status}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </article>
-          </section>
-
-          <footer className="flex flex-col gap-2 border-t border-slate-200 py-5 text-xs text-slate-400 sm:flex-row sm:justify-between">
-            <span>TalentOrbit · Recruitment workspace</span>
-            <span>Development preview · Not production-ready</span>
-          </footer>
         </div>
       </main>
+    );
+  }
+
+  if (status === "signed-out") {
+    return (
+      <AuthPage
+        onEmailSubmit={handleEmailSubmit}
+        onGoogleSignIn={handleGoogleSignIn}
+        busy={busy}
+        error={authError}
+      />
+    );
+  }
+
+  if (status === "error") {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
+        <section className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-7 shadow-sm">
+          <h1 className="text-xl font-bold text-slate-900">
+            Could not verify access
+          </h1>
+          <p className="mt-3 text-sm leading-6 text-slate-600">
+            Firebase sign-in may have succeeded, but the backend profile could
+            not be verified. Make sure the TalentOrbit backend is running and
+            try again.
+          </p>
+
+          {authError && (
+            <p role="alert" className="mt-4 rounded-xl bg-red-50 p-3 text-sm text-red-700">
+              {authError}
+            </p>
+          )}
+
+          <div className="mt-6 flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                if (firebaseUser) {
+                  void loadBackendProfile(firebaseUser);
+                }
+              }}
+              disabled={!firebaseUser}
+              className="flex items-center gap-2 rounded-xl bg-blue-700 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50"
+            >
+              <RefreshCw size={16} />
+              Retry verification
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              disabled={busy}
+              className="rounded-xl border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-700"
+            >
+              Sign out
+            </button>
+          </div>
+        </section>
+      </main>
+    );
+  }
+
+  if (status === "pending") {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-950 px-4 py-10">
+        <section className="w-full max-w-lg rounded-3xl bg-white p-8 shadow-2xl">
+          <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-100 text-amber-700">
+            <RefreshCw size={24} />
+          </div>
+
+          <h1 className="text-2xl font-bold text-slate-900">
+            Account awaiting approval
+          </h1>
+
+          <p className="mt-3 text-sm leading-6 text-slate-600">
+            Your identity was authenticated, but your TalentOrbit account has
+            not been approved for workspace access yet. An authorized
+            administrator must activate your account.
+          </p>
+
+          {profile && (
+            <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm">
+              <p>
+                <span className="font-medium">Name:</span> {profile.full_name}
+              </p>
+              <p className="mt-1">
+                <span className="font-medium">Email:</span> {profile.email}
+              </p>
+              <p className="mt-1">
+                <span className="font-medium">Account role:</span> {profile.role}
+              </p>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            disabled={busy}
+            className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50"
+          >
+            <LogOut size={17} />
+            Sign out
+          </button>
+        </section>
+      </main>
+    );
+  }
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-8">
+        <div className="text-sm text-slate-600">
+          Signed in as{" "}
+          <span className="font-semibold text-slate-900">
+            {profile?.full_name || profile?.email}
+          </span>
+          <span className="ml-2 rounded-full bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700">
+            {profile?.role}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void handleSignOut()}
+          disabled={busy}
+          className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        >
+          <LogOut size={16} />
+          Sign out
+        </button>
+      </div>
+
+      <Dashboard />
     </div>
   );
 }
