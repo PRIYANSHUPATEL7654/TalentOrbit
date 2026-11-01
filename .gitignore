@@ -28,6 +28,7 @@ coverage/
 *.sqlite3
 uploads/
 private_uploads/
+backend/storage/
 
 # Firebase and Google credentials
 service-account*.json
@@ -54,3 +55,6 @@ test-results/
 # Generated secrets and certificates
 *.pem
 *.key
+
+# Local archives
+TalentOrbit_PWA_Icons.zip

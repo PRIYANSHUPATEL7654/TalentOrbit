@@ -11,6 +11,22 @@ import {
   Users,
 } from "lucide-react";
 
+import type { User as FirebaseUser } from "firebase/auth";
+import AdminUsers from "./components/AdminUsers";
+
+type DashboardProfile = {
+  id: number;
+  email: string;
+  full_name: string;
+  role: string;
+  is_active: boolean;
+};
+
+type DashboardProps = {
+  profile: DashboardProfile | null;
+  firebaseUser: FirebaseUser | null;
+};
+
 const metrics = [
   {
     label: "Active job openings",
@@ -45,7 +61,56 @@ const stages = [
   { label: "Offer", count: 14, width: "20%" },
 ];
 
-function App() {
+function Dashboard({ profile, firebaseUser }: DashboardProps) {
+  if (profile?.role === "admin") {
+    return (
+      <div className="min-h-screen bg-slate-50 text-slate-800">
+        <header className="border-b border-slate-200 bg-white px-5 py-6 sm:px-8">
+          <div className="mx-auto flex max-w-7xl items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-orbit-600 text-white">
+              <Orbit size={25} />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold text-slate-900">
+                TalentOrbit Admin
+              </h1>
+              <p className="text-sm text-slate-500">
+                HR account administration
+              </p>
+            </div>
+          </div>
+        </header>
+
+        <main className="mx-auto max-w-7xl space-y-7 px-5 py-8 sm:px-8">
+          <section>
+            <p className="text-sm font-medium text-orbit-700">
+              ADMINISTRATION
+            </p>
+            <h2 className="mt-2 text-2xl font-bold text-slate-900 sm:text-3xl">
+              HR account management
+            </h2>
+            <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">
+              Review HR registrations and control access to the TalentOrbit
+              recruitment workspace.
+            </p>
+          </section>
+
+          {firebaseUser ? (
+            <AdminUsers firebaseUser={firebaseUser} />
+          ) : (
+            <p className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+              Unable to verify the administrator session.
+            </p>
+          )}
+
+          <footer className="border-t border-slate-200 pt-5 text-xs text-slate-400">
+            TalentOrbit · Administrator workspace
+          </footer>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
       <aside className="fixed inset-y-0 left-0 hidden w-64 border-r border-slate-200 bg-white lg:flex lg:flex-col">
@@ -104,7 +169,19 @@ function App() {
         </div>
       </aside>
 
-      <main className="lg:pl-64" id="overview">
+      {/* Mobile navigation */}
+      <nav className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 bg-white px-3 py-2 lg:hidden">
+        <a
+          href="#overview"
+          className="flex flex-col items-center justify-center gap-1 rounded-lg bg-orbit-50 px-4 py-2 text-orbit-700"
+        >
+          <Activity size={21} />
+          <span className="text-xs font-semibold">Dashboard</span>
+        </a>
+      </nav>
+
+
+      <main className="pb-20 lg:pb-0 lg:pl-64" id="overview">
         <header className="flex min-h-20 items-center justify-between border-b border-slate-200 bg-white px-5 sm:px-8">
           <div>
             <p className="text-sm text-slate-500">Recruitment workspace</p>
@@ -124,6 +201,9 @@ function App() {
         </header>
 
         <div className="mx-auto max-w-7xl space-y-8 p-5 sm:p-8">
+          {profile?.role === "admin" && firebaseUser && (
+            <AdminUsers firebaseUser={firebaseUser} />
+          )}
           <section className="overflow-hidden rounded-2xl bg-gradient-to-r from-slate-950 via-blue-950 to-orbit-700 p-7 text-white sm:p-10">
             <div className="max-w-2xl">
               <p className="text-sm font-medium text-blue-200">
@@ -258,4 +338,4 @@ function App() {
   );
 }
 
-export default App;
+export default Dashboard;

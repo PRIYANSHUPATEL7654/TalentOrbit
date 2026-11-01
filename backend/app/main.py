@@ -1,3 +1,4 @@
+from _pytest import debugging
 import logging
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -7,8 +8,26 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.firebase_auth import verify_firebase_id_token
-from app.models import User
+from app.recruitment import router as recruitment_router
+from app.gmail_attachment_service import process_gmail_message_attachments
+from app.resume_processing_service import process_pending_resume_attachments
 
+from datetime import datetime, timezone
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
+
+from app.dependencies import require_admin, require_hr
+from app.gmail_service import (
+    generate_authorization_url,
+    exchange_authorization_code,
+    encrypt_refresh_token,
+    build_authenticated_gmail_service,
+    list_resume_messages,
+    get_message_metadata,
+)
+from app.models import User, GmailConnection, GmailMessage
+import secrets
 
 app = FastAPI(
     title=settings.app_name,
@@ -23,7 +42,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(recruitment_router)
 
+def get_oauth_serializer():
+    if not settings.oauth_state_secret:
+        raise RuntimeError("OAuth state secret is not configured.")
+
+    return URLSafeTimedSerializer(
+        settings.oauth_state_secret,
+        salt="talentorbit-gmail-oauth",
+    )
 
 @app.get("/", tags=["General"])
 def root():
@@ -135,4 +163,467 @@ def get_my_profile(
             "role": user.role,
             "is_active": user.is_active,
         },
+    }
+
+@app.get("/api/v1/gmail/connect", tags=["Gmail"])
+def connect_gmail(current_user: User = Depends(require_hr)):
+    code_verifier = secrets.token_urlsafe(64)
+
+    serializer = get_oauth_serializer()
+    signed_state = serializer.dumps({
+        "user_id": current_user.id,
+        "code_verifier": code_verifier,
+    })
+
+    authorization_url = generate_authorization_url(
+        state=signed_state,
+        code_verifier=code_verifier,
+    )
+
+    return {
+        "authorization_url": authorization_url,
+        "message": "Continue to Google to connect your Gmail account.",
+    }
+@app.get("/api/v1/gmail/oauth/callback", tags=["Gmail"])
+def gmail_oauth_callback(
+    state: str,
+    code: str | None = None,
+    error: str | None = None,
+    db: Session = Depends(get_db),
+):
+    """Handle Google's OAuth response and save the HR Gmail connection."""
+
+    if error:
+        raise HTTPException(
+            status_code=400,
+            detail="Google Gmail authorization was cancelled or denied.",
+        )
+
+    if not code:
+        raise HTTPException(
+            status_code=400,
+            detail="Google did not return an authorization code.",
+        )
+
+    try:
+        payload = get_oauth_serializer().loads(
+            state,
+            max_age=600,
+        )
+    except SignatureExpired:
+        raise HTTPException(
+            status_code=400,
+            detail="Gmail authorization expired. Please reconnect.",
+        ) from None
+    except BadSignature:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid Gmail authorization state.",
+        ) from None
+
+    user_id = payload.get("user_id")
+
+    if not isinstance(user_id, int):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid HR account in authorization state.",
+        )
+
+    hr_user = db.scalar(
+        select(User).where(
+            User.id == user_id,
+            User.role == "hr",
+            User.is_active.is_(True),
+        )
+    )
+
+    if hr_user is None:
+        raise HTTPException(
+            status_code=403,
+            detail="The HR account is inactive or unavailable.",
+        )
+
+    try:
+        code_verifier = payload.get("code_verifier")
+
+        if not isinstance(code_verifier, str) or not code_verifier:
+            raise HTTPException(400, "Missing OAuth code verifier. Please reconnect.")
+
+        google_data = exchange_authorization_code(
+            authorization_code=code,
+            state=state,
+            code_verifier=code_verifier,
+        )
+
+    except Exception:
+        logging.exception("Gmail OAuth token exchange failed")
+        raise HTTPException(
+            status_code=400,
+            detail="Could not complete Gmail authorization. Please reconnect.",
+        ) from None
+
+    connection = db.scalar(
+        select(GmailConnection).where(
+            GmailConnection.user_id == hr_user.id
+        )
+    )
+
+    if connection is None:
+        connection = GmailConnection(
+            user_id=hr_user.id,
+            gmail_address=google_data["gmail_address"],
+            encrypted_refresh_token=encrypt_refresh_token(
+                google_data["refresh_token"]
+            ),
+            scopes=list(google_data["scopes"]),
+        )
+        db.add(connection)
+    else:
+        connection.gmail_address = google_data["gmail_address"]
+        connection.encrypted_refresh_token = encrypt_refresh_token(
+            google_data["refresh_token"]
+        )
+        connection.scopes = list(google_data["scopes"])
+
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        logging.exception("Failed to save Gmail connection")
+        raise HTTPException(
+            status_code=500,
+            detail="Gmail was authorized but its connection could not be saved.",
+        ) from None
+
+    return {
+        "connected": True,
+        "gmail_address": connection.gmail_address,
+        "message": "Gmail connected successfully.",
+    }
+
+@app.get("/api/v1/gmail/status", tags=["Gmail"])
+def gmail_connection_status(
+    current_user: User = Depends(require_hr),
+    db: Session = Depends(get_db),
+):
+    connection = db.scalar(
+        select(GmailConnection).where(
+            GmailConnection.user_id == current_user.id
+        )
+    )
+
+    if connection is None:
+        return {
+            "connected": False,
+            "gmail_address": None,
+        }
+
+    return {
+        "connected": True,
+        "gmail_address": connection.gmail_address,
+        "connected_at": connection.connected_at,
+    }
+
+
+
+@app.post("/api/v1/gmail/sync", tags=["Gmail"])
+def sync_gmail_messages(
+    current_user: User = Depends(require_hr),
+    db: Session = Depends(get_db),
+):
+    """Synchronize Gmail messages and process their resume attachments."""
+
+    connection = db.scalar(
+        select(GmailConnection).where(
+            GmailConnection.user_id == current_user.id
+        )
+    )
+
+    if connection is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Please connect your Gmail account before synchronizing.",
+        )
+
+    try:
+        gmail_service = build_authenticated_gmail_service(
+            connection.encrypted_refresh_token
+        )
+
+        response = list_resume_messages(
+            gmail_service,
+            max_results=50,
+        )
+
+        messages = response.get("messages", [])
+
+        registered_count = 0
+        duplicate_count = 0
+        failed_count = 0
+
+        # Keep Gmail IDs so both new and previously registered
+        # messages can have their attachments processed.
+        gmail_message_ids = []
+
+        for message in messages:
+            try:
+                gmail_message_id = message["id"]
+
+                metadata = get_message_metadata(
+                    gmail_service,
+                    gmail_message_id,
+                )
+
+                received_at = None
+
+                if metadata.get("received_at"):
+                    received_at = datetime.fromtimestamp(
+                        int(metadata["received_at"]) / 1000,
+                        tz=timezone.utc,
+                    )
+
+                statement = (
+                    pg_insert(GmailMessage)
+                    .values(
+                        user_id=current_user.id,
+                        gmail_message_id=metadata["gmail_message_id"],
+                        sender=metadata.get("sender"),
+                        subject=metadata.get("subject"),
+                        received_at=received_at,
+                        status="pending",
+                    )
+                    .on_conflict_do_nothing(
+                        index_elements=[
+                            "user_id",
+                            "gmail_message_id",
+                        ]
+                    )
+                    .returning(GmailMessage.id)
+                )
+
+                insert_result = db.execute(statement)
+
+                if insert_result.scalar_one_or_none() is not None:
+                    registered_count += 1
+                else:
+                    duplicate_count += 1
+
+                gmail_message_ids.append(
+                    metadata["gmail_message_id"]
+                )
+
+            except Exception:
+                failed_count += 1
+                logging.exception(
+                    "Failed to register Gmail message metadata"
+                )
+
+        # Save all newly registered message records before
+        # starting attachment processing.
+        db.commit()
+
+        # Retrieve both new and existing message records.
+        message_records = db.scalars(
+            select(GmailMessage).where(
+                GmailMessage.user_id == current_user.id,
+                GmailMessage.gmail_message_id.in_(gmail_message_ids),
+            )
+        ).all()
+
+        attachment_totals = {
+            "attachments_found": 0,
+            "downloaded": 0,
+            "duplicates_skipped": 0,
+            "failed": 0,
+        }
+
+        resume_processing_totals = {
+            "found": 0,
+            "processed": 0,
+            "failed": 0,
+            "already_processed": 0,
+        }
+
+        attachment_processing_failed_messages = 0
+
+        # Download and store attachments for every discovered message.
+        for message_record in message_records:
+            try:
+                attachment_result = process_gmail_message_attachments(
+                    db,
+                    gmail_service,
+                    message_record,
+                )
+
+                for key in attachment_totals:
+                    attachment_totals[key] += attachment_result[key]
+
+                resume_result = process_pending_resume_attachments(
+                    db,
+                    message_record,
+                )
+
+                for key in resume_processing_totals:
+                    resume_processing_totals[key] += resume_result[key]
+
+            except Exception:
+                db.rollback()
+
+                attachment_processing_failed_messages += 1
+
+                logging.exception(
+                    "Failed to process attachments for Gmail message %s",
+                    message_record.gmail_message_id,
+                )
+
+        return {
+            "success": True,
+            "gmail_address": connection.gmail_address,
+            "messages_found": len(messages),
+            "new_messages_registered": registered_count,
+            "duplicates_skipped": duplicate_count,
+            "failed_messages": failed_count,
+            "attachments_found": attachment_totals["attachments_found"],
+            "attachments_downloaded": attachment_totals["downloaded"],
+            "duplicate_attachments_skipped": attachment_totals[
+                "duplicates_skipped"
+            ],
+            "failed_attachments": attachment_totals["failed"],
+            "attachment_processing_failed_messages": (
+                attachment_processing_failed_messages
+            ),
+            "resume_attachments_found": resume_processing_totals["found"],
+            "resumes_processed": resume_processing_totals["processed"],
+            "resume_processing_failed": resume_processing_totals["failed"],
+            "previous_intakes_found": resume_processing_totals["already_processed"],
+            "message": "Gmail synchronization and attachment processing completed.",
+        }
+
+    except Exception:
+        db.rollback()
+
+        logging.exception("Gmail inbox synchronization failed")
+
+        raise HTTPException(
+            status_code=502,
+            detail="Gmail synchronization failed. Please check your connection and try again.",
+        ) from None
+
+@app.get("/api/v1/admin/users", tags=["Admin"])
+def list_hr_users(
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """List all HR accounts, including pending and inactive accounts."""
+
+    users = db.scalars(
+        select(User)
+        .where(User.role == "hr")
+        .order_by(User.created_at.desc())
+    ).all()
+
+    return [
+        {
+            "id": user.id,
+            "email": user.email,
+            "full_name": user.full_name,
+            "role": user.role,
+            "is_active": user.is_active,
+            "created_at": user.created_at,
+        }
+        for user in users
+    ]
+
+
+@app.patch(
+    "/api/v1/admin/users/{user_id}/approve",
+    tags=["Admin"],
+)
+def approve_hr_user(
+    user_id: int,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Approve a pending HR account."""
+
+    user = db.get(User, user_id)
+
+    if user is None:
+        raise HTTPException(
+            status_code=404,
+            detail="User not found.",
+        )
+
+    if user.role != "hr":
+        raise HTTPException(
+            status_code=409,
+            detail="Only HR accounts can be approved through this endpoint.",
+        )
+
+    if user.is_active:
+        return {
+            "message": "This HR account is already active.",
+            "user_id": user.id,
+            "is_active": user.is_active,
+        }
+
+    user.is_active = True
+    db.commit()
+    db.refresh(user)
+
+    return {
+        "message": "HR account approved successfully.",
+        "user_id": user.id,
+        "email": user.email,
+        "is_active": user.is_active,
+    }
+
+
+@app.patch(
+    "/api/v1/admin/users/{user_id}/deactivate",
+    tags=["Admin"],
+)
+def deactivate_hr_user(
+    user_id: int,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Deactivate an HR account without changing administrator accounts."""
+
+    user = db.get(User, user_id)
+
+    if user is None:
+        raise HTTPException(
+            status_code=404,
+            detail="User not found.",
+        )
+
+    if user.id == current_admin.id:
+        raise HTTPException(
+            status_code=409,
+            detail="You cannot deactivate your own account.",
+        )
+
+    if user.role != "hr":
+        raise HTTPException(
+            status_code=409,
+            detail="Only HR accounts can be deactivated through this endpoint.",
+        )
+
+    if not user.is_active:
+        return {
+            "message": "This HR account is already inactive.",
+            "user_id": user.id,
+            "is_active": user.is_active,
+        }
+
+    user.is_active = False
+    db.commit()
+    db.refresh(user)
+
+    return {
+        "message": "HR account deactivated successfully.",
+        "user_id": user.id,
+        "email": user.email,
+        "is_active": user.is_active,
     }

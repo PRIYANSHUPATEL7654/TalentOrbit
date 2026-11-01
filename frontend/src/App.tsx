@@ -329,13 +329,17 @@ function App() {
 
   return (
     <div>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-8">
-        <div className="text-sm text-slate-600">
-          Signed in as{" "}
-          <span className="font-semibold text-slate-900">
+
+      <div
+        className={`flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-3 sm:px-8 ${profile?.role === "hr" ? "lg:ml-64" : ""}`}>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 sm:text-sm">
+          <span>Signed in as</span>
+
+          <span className="break-all font-semibold text-slate-900">
             {profile?.full_name || profile?.email}
           </span>
-          <span className="ml-2 rounded-full bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700">
+
+          <span className="rounded-full bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700">
             {profile?.role}
           </span>
         </div>
@@ -344,14 +348,18 @@ function App() {
           type="button"
           onClick={() => void handleSignOut()}
           disabled={busy}
-          className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          className="flex shrink-0 items-center gap-2 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:px-3 sm:text-sm"
         >
           <LogOut size={16} />
           Sign out
         </button>
       </div>
 
-      <Dashboard />
+
+      <Dashboard
+        profile={profile}
+        firebaseUser={firebaseUser}
+      />
     </div>
   );
 }
