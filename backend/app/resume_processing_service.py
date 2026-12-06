@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import GmailAttachment, GmailMessage, ResumeIntake
+from app.job_matching_service import evaluate_resume_intake_for_active_jobs
 from app.resume_parser import parse_resume
 from app.resume_storage import RESUME_STORAGE_DIR
 
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)
 def process_pending_resume_attachments(
     db: Session,
     message_record: GmailMessage,
+    selected_attachment_ids: list[int] | None = None,
 ) -> dict:
     """
     Extract candidate information from downloaded resume attachments.
@@ -30,15 +32,24 @@ def process_pending_resume_attachments(
         "processed": 0,
         "failed": 0,
         "already_processed": 0,
+        "matches_evaluated": 0,
+        "matching_failed": 0,
     }
 
-    attachments = db.scalars(
-        select(GmailAttachment).where(
-            GmailAttachment.gmail_message_id == message_record.id,
-            GmailAttachment.status == "downloaded",
-            GmailAttachment.processing_status.in_(["pending", "failed"]),
-            GmailAttachment.stored_filename.is_not(None),
+    attachment_filters = [
+        GmailAttachment.gmail_message_id == message_record.id,
+        GmailAttachment.status == "downloaded",
+        GmailAttachment.processing_status.in_(["pending", "failed"]),
+        GmailAttachment.stored_filename.is_not(None),
+    ]
+
+    if selected_attachment_ids is not None:
+        attachment_filters.append(
+            GmailAttachment.id.in_(selected_attachment_ids)
         )
+
+    attachments = db.scalars(
+        select(GmailAttachment).where(*attachment_filters)
     ).all()
 
     result["found"] = len(attachments)
@@ -105,6 +116,27 @@ def process_pending_resume_attachments(
 
             db.commit()
             result["processed"] += 1
+
+            # Matching runs only after extraction has been committed.
+            try:
+                match_result = evaluate_resume_intake_for_active_jobs(
+                    db,
+                    intake.id,
+                    message_record.user_id,
+                )
+                result["matches_evaluated"] += match_result.get(
+                    "evaluated", 0
+                )
+                result["matching_failed"] += match_result.get(
+                    "failed", 0
+                )
+            except Exception:
+                db.rollback()
+                result["matching_failed"] += 1
+                logger.exception(
+                    "Job matching failed for extracted resume intake %s",
+                    intake.id,
+                )
 
         except Exception as exc:
             db.rollback()

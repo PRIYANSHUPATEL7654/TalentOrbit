@@ -7,9 +7,11 @@ from app.config import settings
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 import base64
+from email.message import EmailMessage
 
 GMAIL_SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.send",
     "openid",
     "https://www.googleapis.com/auth/userinfo.email",
     "https://www.googleapis.com/auth/userinfo.profile",
@@ -155,6 +157,30 @@ def list_resume_messages(
 
     return response
 
+
+def list_inbox_messages(
+    gmail_service,
+    page_token: str | None = None,
+    max_results: int = 500,
+    after_timestamp: int | None = None,
+) -> dict:
+    """List inbox messages with attachments after an optional Unix timestamp."""
+
+    query = "in:inbox has:attachment"
+    if after_timestamp is not None:
+        query += f" after:{int(after_timestamp)}"
+
+    return (
+        gmail_service.users()
+        .messages()
+        .list(
+            userId="me",
+            q=query,
+            maxResults=max_results,
+            pageToken=page_token,
+        )
+        .execute()
+    )
 
 def get_message_metadata(gmail_service, message_id: str) -> dict:
     """Retrieve basic metadata for a Gmail message."""
@@ -312,6 +338,33 @@ def download_resume_attachment(
 
     raise ValueError("Resume attachment has neither an attachment ID nor inline data.")
 
+def find_all_attachments(gmail_message: dict) -> list[dict]:
+    """Return all named MIME attachments, including unsupported file types."""
+    attachments = []
+
+    def visit(part: dict) -> None:
+        filename = part.get("filename") or ""
+        body = part.get("body") or {}
+
+        if filename.strip():
+            attachments.append(
+                {
+                    "filename": filename,
+                    "mime_type": part.get("mimeType") or "",
+                    "attachment_id": body.get("attachmentId"),
+                    "size": body.get("size", 0),
+                    "inline_data": body.get("data"),
+                }
+            )
+
+        for child in part.get("parts") or []:
+            visit(child)
+
+    payload = gmail_message.get("payload") or {}
+    visit(payload)
+    return attachments
+
+
 def find_resume_attachments(gmail_message: dict) -> list[dict]:
     """Find PDF and DOCX attachments, including nested MIME parts."""
 
@@ -356,3 +409,39 @@ def find_resume_attachments(gmail_message: dict) -> list[dict]:
     inspect_parts([payload])
 
     return attachments
+
+def send_email(
+    gmail_service,
+    recipient: str,
+    subject: str,
+    body: str,
+) -> dict:
+    """Send a plain-text email through the connected Gmail account."""
+
+    if not recipient or not recipient.strip():
+        raise ValueError("Email recipient is required.")
+
+    if not subject or not subject.strip():
+        raise ValueError("Email subject is required.")
+
+    if not body or not body.strip():
+        raise ValueError("Email body is required.")
+
+    message = EmailMessage()
+    message["To"] = recipient.strip()
+    message["Subject"] = subject.strip()
+    message.set_content(body)
+
+    encoded_message = base64.urlsafe_b64encode(
+        message.as_bytes()
+    ).decode("ascii").rstrip("=")
+
+    return (
+        gmail_service.users()
+        .messages()
+        .send(
+            userId="me",
+            body={"raw": encoded_message},
+        )
+        .execute()
+    )

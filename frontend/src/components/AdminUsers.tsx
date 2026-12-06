@@ -27,11 +27,10 @@ export default function AdminUsers({ firebaseUser }: AdminUsersProps) {
     const [notice, setNotice] = useState<string | null>(null);
 
     const loadUsers = useCallback(async () => {
-        setLoading(true);
-        setError(null);
-
         try {
             const token = await firebaseUser.getIdToken();
+            setLoading(true);
+            setError(null);
 
             const response = await fetch(`${API_BASE_URL}/api/v1/admin/users`, {
                 headers: { Authorization: `Bearer ${token}` },
@@ -66,7 +65,11 @@ export default function AdminUsers({ firebaseUser }: AdminUsersProps) {
     }, [firebaseUser]);
 
     useEffect(() => {
-        void loadUsers();
+        const timer = window.setTimeout(() => {
+            void loadUsers();
+        }, 0);
+
+        return () => window.clearTimeout(timer);
     }, [loadUsers]);
 
     async function updateUser(userId: number, action: "approve" | "deactivate") {

@@ -58,3 +58,24 @@ test-results/
 
 # Local archives
 TalentOrbit_PWA_Icons.zip
+# Additional private credential locations
+backend/secrets/
+**/secrets/
+**/*firebase-adminsdk*.json
+**/*service-account*.json
+**/credentials.json
+**/token.json
+
+# Local database backups
+backups/
+*.dump
+*.backup
+*.sql
+
+# Candidate and private reports
+backend/historical_resume_intake_report.txt
+**/historical_resume_intake_report.txt
+
+# Local backup and temporary files
+*.bak
+*.tmp

@@ -1,6 +1,6 @@
-from _pytest import debugging
 import logging
 from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi.responses import RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -9,10 +9,11 @@ from app.config import settings
 from app.database import get_db
 from app.firebase_auth import verify_firebase_id_token
 from app.recruitment import router as recruitment_router
-from app.gmail_attachment_service import process_gmail_message_attachments
-from app.resume_processing_service import process_pending_resume_attachments
+from app.assessment import router as assessment_router
+from app.email_inbox import router as email_inbox_router
+from app.gmail_inbox_processing_service import process_gmail_inbox_message
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
@@ -24,6 +25,7 @@ from app.gmail_service import (
     encrypt_refresh_token,
     build_authenticated_gmail_service,
     list_resume_messages,
+    list_inbox_messages,
     get_message_metadata,
 )
 from app.models import User, GmailConnection, GmailMessage
@@ -43,6 +45,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(recruitment_router)
+app.include_router(assessment_router)
+app.include_router(email_inbox_router)
 
 def get_oauth_serializer():
     if not settings.oauth_state_secret:
@@ -295,11 +299,10 @@ def gmail_oauth_callback(
             detail="Gmail was authorized but its connection could not be saved.",
         ) from None
 
-    return {
-        "connected": True,
-        "gmail_address": connection.gmail_address,
-        "message": "Gmail connected successfully.",
-    }
+    return RedirectResponse(
+        url=f"{settings.frontend_url.rstrip('/')}/",
+        status_code=303,
+    )
 
 @app.get("/api/v1/gmail/status", tags=["Gmail"])
 def gmail_connection_status(
@@ -350,12 +353,40 @@ def sync_gmail_messages(
             connection.encrypted_refresh_token
         )
 
-        response = list_resume_messages(
-            gmail_service,
-            max_results=50,
-        )
+        # Establish the activation cutoff on the first sync.
+        now = datetime.now(timezone.utc)
 
-        messages = response.get("messages", [])
+        if connection.recruitment_sync_started_at is None:
+            connection.recruitment_sync_started_at = now
+            db.commit()
+
+        activation_cutoff = connection.recruitment_sync_started_at
+        if activation_cutoff.tzinfo is None:
+            activation_cutoff = activation_cutoff.replace(tzinfo=timezone.utc)
+
+        # Recover at most two days, but never before activation.
+        recovery_cutoff = now - timedelta(days=2)
+        effective_cutoff = max(activation_cutoff, recovery_cutoff)
+        after_timestamp = int(effective_cutoff.timestamp())
+
+        messages = []
+        pages_fetched = 0
+        page_token = None
+
+        while True:
+            response = list_inbox_messages(
+                gmail_service,
+                page_token=page_token,
+                max_results=500,
+                after_timestamp=after_timestamp,
+            )
+
+            pages_fetched += 1
+            messages.extend(response.get("messages", []))
+
+            page_token = response.get("nextPageToken")
+            if not page_token:
+                break
 
         registered_count = 0
         duplicate_count = 0
@@ -382,6 +413,10 @@ def sync_gmail_messages(
                         tz=timezone.utc,
                     )
 
+                    if received_at < effective_cutoff:
+                        continue
+
+
                 statement = (
                     pg_insert(GmailMessage)
                     .values(
@@ -401,9 +436,11 @@ def sync_gmail_messages(
                     .returning(GmailMessage.id)
                 )
 
-                insert_result = db.execute(statement)
+                with db.begin_nested():
+                    insert_result = db.execute(statement)
+                    inserted_id = insert_result.scalar_one_or_none()
 
-                if insert_result.scalar_one_or_none() is not None:
+                if inserted_id is not None:
                     registered_count += 1
                 else:
                     duplicate_count += 1
@@ -436,43 +473,42 @@ def sync_gmail_messages(
             "duplicates_skipped": 0,
             "failed": 0,
         }
-
         resume_processing_totals = {
             "found": 0,
             "processed": 0,
             "failed": 0,
             "already_processed": 0,
         }
-
+        matches_evaluated_total = 0
+        notifications_created_total = 0
         attachment_processing_failed_messages = 0
 
-        # Download and store attachments for every discovered message.
+        # Run each message through the complete autonomous pipeline.
         for message_record in message_records:
             try:
-                attachment_result = process_gmail_message_attachments(
-                    db,
-                    gmail_service,
-                    message_record,
+                result = process_gmail_inbox_message(
+                    db=db,
+                    gmail_service=gmail_service,
+                    message_record=message_record,
                 )
 
-                for key in attachment_totals:
-                    attachment_totals[key] += attachment_result[key]
+                attachment_totals["attachments_found"] += result.get("attachments_found", 0)
+                attachment_totals["downloaded"] += result.get("attachments_downloaded", 0)
+                resume_processing_totals["processed"] += result.get("resumes_processed", 0)
+                resume_processing_totals["failed"] += result.get("resume_processing_failed", 0)
+                matches_evaluated_total += result.get("matches_evaluated", 0)
 
-                resume_result = process_pending_resume_attachments(
-                    db,
-                    message_record,
-                )
+                if result.get("notification_created"):
+                    notifications_created_total += 1
 
-                for key in resume_processing_totals:
-                    resume_processing_totals[key] += resume_result[key]
+                if result.get("status") == "failed":
+                    attachment_processing_failed_messages += 1
 
             except Exception:
                 db.rollback()
-
                 attachment_processing_failed_messages += 1
-
                 logging.exception(
-                    "Failed to process attachments for Gmail message %s",
+                    "Failed to process Gmail message %s",
                     message_record.gmail_message_id,
                 )
 
@@ -480,6 +516,7 @@ def sync_gmail_messages(
             "success": True,
             "gmail_address": connection.gmail_address,
             "messages_found": len(messages),
+            "pages_fetched": pages_fetched,
             "new_messages_registered": registered_count,
             "duplicates_skipped": duplicate_count,
             "failed_messages": failed_count,
@@ -496,6 +533,8 @@ def sync_gmail_messages(
             "resumes_processed": resume_processing_totals["processed"],
             "resume_processing_failed": resume_processing_totals["failed"],
             "previous_intakes_found": resume_processing_totals["already_processed"],
+            "matches_evaluated": matches_evaluated_total,
+            "notifications_created": notifications_created_total,
             "message": "Gmail synchronization and attachment processing completed.",
         }
 

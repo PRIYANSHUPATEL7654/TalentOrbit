@@ -13,6 +13,7 @@ import {
 
 import type { User as FirebaseUser } from "firebase/auth";
 import AdminUsers from "./components/AdminUsers";
+import RecruitmentWorkspace from "./components/RecruitmentWorkspace";
 
 type DashboardProfile = {
   id: number;
@@ -62,6 +63,10 @@ const stages = [
 ];
 
 function Dashboard({ profile, firebaseUser }: DashboardProps) {
+  if (profile?.role === "hr" && firebaseUser) {
+    return <RecruitmentWorkspace firebaseUser={firebaseUser} />;
+  }
+
   if (profile?.role === "admin") {
     return (
       <div className="min-h-screen bg-slate-50 text-slate-800">

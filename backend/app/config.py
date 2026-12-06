@@ -1,6 +1,10 @@
 
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+
+ROOT_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 class Settings(BaseSettings):
     app_name: str = "TalentOrbit"
@@ -18,9 +22,10 @@ class Settings(BaseSettings):
 
     google_token_encryption_key: str = ""
     oauth_state_secret: str = ""
-
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.8-flash"
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=ROOT_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
     )

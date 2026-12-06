@@ -6,6 +6,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Integer,
     JSON,
     String,
     Text,
@@ -61,6 +62,40 @@ class Job(Base):
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True
     )
+    total_positions: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+    allocated_positions: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    salary_min: Mapped[float | None] = mapped_column(Float, nullable=True)
+    salary_max: Mapped[float | None] = mapped_column(Float, nullable=True)
+    salary_currency: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="INR", server_default="INR"
+    )
+    salary_period: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="year", server_default="year"
+    )
+    employment_type: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="full-time", server_default="full-time"
+    )
+    location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    ats_min_score: Mapped[float] = mapped_column(
+        Float, nullable=False, default=70, server_default="70"
+    )
+    assessment_pass_score: Mapped[float] = mapped_column(
+        Float, nullable=False, default=70, server_default="70"
+    )
+    assessment_question_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=45, server_default="45"
+    )
+    assessment_duration_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=60, server_default="60"
+    )
+    offer_terms: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    offer_validity_days: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=7, server_default="7"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -75,12 +110,25 @@ class Candidate(Base):
         UniqueConstraint(
             "job_id", "email", name="uq_candidate_job_email"
         ),
+        UniqueConstraint(
+            "job_id", "applicant_id", name="uq_candidate_job_applicant"
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
     job_id: Mapped[int] = mapped_column(
         ForeignKey("jobs.id", ondelete="CASCADE"),
         nullable=False,
+        index=True,
+    )
+    applicant_id: Mapped[int | None] = mapped_column(
+        ForeignKey("recruitment_applicants.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    resume_intake_id: Mapped[int | None] = mapped_column(
+        ForeignKey("resume_intakes.id", ondelete="SET NULL"),
+        nullable=True,
         index=True,
     )
     full_name: Mapped[str] = mapped_column(String(150), nullable=False)
@@ -149,6 +197,8 @@ class GmailConnection(Base):
         nullable=False,
         default=list,
     )
+
+    recruitment_sync_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     connected_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -340,6 +390,12 @@ class ResumeIntake(Base):
         index=True,
     )
 
+    applicant_id: Mapped[int | None] = mapped_column(
+        ForeignKey("recruitment_applicants.id"),
+        nullable=True,
+        index=True,
+    )
+
     full_name: Mapped[str | None] = mapped_column(
         String(150),
         nullable=True,
@@ -401,4 +457,140 @@ class ResumeIntake(Base):
         nullable=False,
         server_default=func.now(),
         onupdate=func.now(),
+    )
+
+class RecruitmentApplicant(Base):
+    __tablename__ = "recruitment_applicants"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "sender_email",
+            name="uq_recruitment_applicant_user_sender",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"),
+        nullable=False,
+        index=True,
+    )
+    sender_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+
+class JobMatch(Base):
+    __tablename__ = "job_matches"
+    __table_args__ = (
+        UniqueConstraint(
+            "resume_intake_id",
+            "job_id",
+            name="uq_job_match_resume_job",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    resume_intake_id: Mapped[int] = mapped_column(
+        ForeignKey("resume_intakes.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    job_id: Mapped[int] = mapped_column(
+        ForeignKey("jobs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    ats_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    role_suitability_score: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+    evaluation_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default="pending",
+        server_default="pending",
+        index=True,
+    )
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class Assessment(Base):
+    __tablename__ = "assessments"
+    __table_args__ = (
+        UniqueConstraint(
+            "candidate_id",
+            "resume_intake_id",
+            name="uq_assessment_candidate_resume",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    candidate_id: Mapped[int] = mapped_column(
+        ForeignKey("candidates.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    job_id: Mapped[int] = mapped_column(
+        ForeignKey("jobs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    resume_intake_id: Mapped[int] = mapped_column(
+        ForeignKey("resume_intakes.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    token_hash: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    questions: Mapped[dict] = mapped_column(JSON, nullable=False)
+    answers: Mapped[dict] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        index=True,
+    )
+    score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    submitted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
     )

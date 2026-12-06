@@ -20,6 +20,7 @@ def process_gmail_message_attachments(
     db: Session,
     gmail_service,
     message_record: GmailMessage,
+    selected_attachments: list[dict] | None = None,
 ) -> dict:
     """
     Find, download, validate and store resume attachments
@@ -29,12 +30,14 @@ def process_gmail_message_attachments(
     Successfully downloaded attachments are skipped.
     """
 
-    gmail_message = get_message_full(
-        gmail_service,
-        message_record.gmail_message_id,
-    )
-
-    attachments = find_resume_attachments(gmail_message)
+    if selected_attachments is None:
+        gmail_message = get_message_full(
+            gmail_service,
+            message_record.gmail_message_id,
+        )
+        attachments = find_resume_attachments(gmail_message)
+    else:
+        attachments = selected_attachments
 
     result = {
         "attachments_found": len(attachments),
