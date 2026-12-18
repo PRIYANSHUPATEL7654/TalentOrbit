@@ -10,7 +10,9 @@ def _credential():
     from app.config import settings
 
     if settings.firebase_service_account_json.strip():
-        return credentials.Certificate(json.loads(settings.firebase_service_account_json))
+        return credentials.Certificate(
+            parse_service_account_json(settings.firebase_service_account_json)
+        )
 
     credentials_path = Path(settings.firebase_service_account_path)
     if not credentials_path.is_file():
@@ -19,6 +21,40 @@ def _credential():
             "Set FIREBASE_SERVICE_ACCOUNT_PATH or FIREBASE_SERVICE_ACCOUNT_JSON."
         )
     return credentials.Certificate(str(credentials_path))
+
+
+def parse_service_account_json(raw: str) -> dict:
+    """
+    Parse a pasted service-account key, tolerating the usual copy/paste noise:
+    a byte-order mark, surrounding whitespace, or quotes around the whole JSON.
+    Errors describe the value's shape only, never its contents.
+    """
+    text = raw.strip().lstrip("\ufeff").strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"" and text[1:2] == "{":
+        text = text[1:-1].strip()
+    if text.startswith(("FIREBASE_SERVICE_ACCOUNT_JSON=", "FIREBASE_SERVICE_ACCOUNT_JSON =")):
+        text = text.split("=", 1)[1].strip()
+
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        first = text[:1]
+        shape = (
+            "a file path" if first in "/\\" or (len(text) > 2 and text[1:3] in (":\\", ":/"))
+            else f"text starting with {first!r}" if first and not first.isalnum()
+            else "text starting with a letter or digit"
+        )
+        raise RuntimeError(
+            "FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON "
+            f"(length {len(text)}, looks like {shape}). Paste the entire "
+            "service-account file, from the first { to the last }."
+        ) from None
+
+    if not isinstance(value, dict) or value.get("type") != "service_account":
+        raise RuntimeError(
+            "FIREBASE_SERVICE_ACCOUNT_JSON is JSON but not a service-account key."
+        )
+    return value
 
 
 def get_firebase_app():
