@@ -328,7 +328,7 @@ $env:TALENTORBIT_TEST_DATABASE_URL = "postgresql+psycopg://tester:tester@localho
 backend\.venv\Scripts\python -m pytest backend\tests\test_postgres_concurrency.py -q
 ```
 
-Results at release: backend **138 passed, 3 skipped** (the PostgreSQL tests are skipped without a test DB; they passed 3 out of 3 runs against a disposable PostgreSQL 17 container); frontend **18 tests passed**, lint clean and build successful. The migration chain was verified on an empty PostgreSQL database: `alembic upgrade head`, then `alembic check`, then a downgrade and re-upgrade.
+Results at release: backend **138 passed, 3 skipped** (the PostgreSQL tests are skipped without a test DB; they passed 3 out of 3 runs against a disposable PostgreSQL 17 container); frontend **18 tests passed**, lint clean and build successful. The migration chain was verified on an empty PostgreSQL database: `alembic upgrade head`, then `alembic check`, then a downgrade and re-upgrade. A clean install from the release ZIP was also checked on this Windows machine: a fresh venv with `pip install -r requirements.txt` ran the backend tests, and `npm ci` ran lint, tests and the build. That check did not use live Firebase, Gmail or Gemini credentials.
 
 ## 22. Troubleshooting
 

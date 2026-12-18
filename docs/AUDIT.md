@@ -39,4 +39,4 @@ Each row compares the baseline with the state after this work.
 
 - **Real Gmail, Gemini and Firebase calls.** They need live credentials and may be billable. The tests mock all three.
 - **Migration on the live database.** `f3a9c2d1b7e4` was **not** applied to the live `talentorbit` database. The README gives the backup and upgrade commands.
-- **Clean install from the ZIP.** Installation from the release ZIP on a fresh machine was not tested; only the development environment was used.
+- **Clean install on another machine.** The release ZIP was extracted into an empty folder **on this machine**. A fresh venv and `npm ci` passed all backend tests, frontend lint, tests and the build. A different machine, and a run with live credentials, were not tested.
