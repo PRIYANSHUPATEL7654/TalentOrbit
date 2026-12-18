@@ -331,7 +331,7 @@ function App() {
     <div>
 
       <div
-        className={`flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-3 sm:px-8 ${profile?.role === "hr" ? "lg:ml-64" : ""}`}>
+        className={`flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-3 sm:px-8`}>
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 sm:text-sm">
           <span>Signed in as</span>
 

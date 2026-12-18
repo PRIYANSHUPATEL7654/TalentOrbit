@@ -10,6 +10,7 @@ firebase-admin>=6.5,<8
 google-api-python-client>=2.150,<3.0
 google-auth-oauthlib>=1.2,<2.0
 google-auth-httplib2>=0.2,<1.0
+google-genai>=2.0,<3.0
 cryptography>=44,<47
 itsdangerous>=2.2,<3.0
 pypdf>=5,<7
