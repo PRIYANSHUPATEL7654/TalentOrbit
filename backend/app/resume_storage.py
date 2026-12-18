@@ -7,8 +7,8 @@ from pathlib import Path
 
 MAX_RESUME_SIZE = 10 * 1024 * 1024  # 10 MB
 
-# Hosted deployments point this at a persistent disk (e.g. /var/data/resumes);
-# container filesystems are otherwise wiped on every deploy.
+# Legacy location of resume files saved by earlier versions. New resumes are
+# kept temporarily in the database instead (no persistent disk needed).
 RESUME_STORAGE_DIR = Path(
     os.getenv("RESUME_STORAGE_DIR")
     or Path(__file__).resolve().parents[1] / "storage" / "resumes"
@@ -62,21 +62,50 @@ def validate_resume_file(filename: str, file_data: bytes) -> dict:
     raise ValueError("Only PDF and DOCX resume files are supported.")
 
 
-def save_resume_file(filename: str, file_data: bytes) -> dict:
-    """Validate and save a resume using a generated private filename."""
+def save_resume_file(db, filename: str, file_data: bytes) -> dict:
+    """
+    Validate a resume and keep it temporarily in the database under a
+    generated private name. The caller commits. Files are removed once
+    processing is complete (data_retention.purge_processed_resume_data).
+    """
+    from app.models import ResumeFile
 
     file_info = validate_resume_file(filename, file_data)
-
-    RESUME_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
-
     stored_filename = f"{uuid.uuid4().hex}{file_info['extension']}"
-    file_path = RESUME_STORAGE_DIR / stored_filename
+    db.add(ResumeFile(stored_filename=stored_filename, content=file_data))
 
-    with file_path.open("xb") as resume_file:
-        resume_file.write(file_data)
+    return {**file_info, "stored_filename": stored_filename}
 
-    return {
-        **file_info,
-        "stored_filename": stored_filename,
-        "storage_path": str(file_path),
-    }
+
+def read_resume_file(db, stored_filename: str | None) -> bytes | None:
+    """Return the temporarily stored resume bytes, or None if purged."""
+    from sqlalchemy import select
+
+    from app.models import ResumeFile
+
+    if not stored_filename or Path(stored_filename).name != stored_filename:
+        return None
+
+    content = db.scalar(
+        select(ResumeFile.content).where(ResumeFile.stored_filename == stored_filename)
+    )
+    if content is not None:
+        return content
+
+    # Files saved on disk by earlier versions (local installs only).
+    legacy_path = RESUME_STORAGE_DIR / stored_filename
+    return legacy_path.read_bytes() if legacy_path.is_file() else None
+
+
+def delete_resume_file(db, stored_filename: str | None) -> None:
+    """Remove stored resume bytes (database row and any legacy disk file)."""
+    from sqlalchemy import delete
+
+    from app.models import ResumeFile
+
+    if not stored_filename or Path(stored_filename).name != stored_filename:
+        return
+    db.execute(delete(ResumeFile).where(ResumeFile.stored_filename == stored_filename))
+    legacy_path = RESUME_STORAGE_DIR / stored_filename
+    if legacy_path.is_file():
+        legacy_path.unlink()

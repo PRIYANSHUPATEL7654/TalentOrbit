@@ -9,6 +9,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     JSON,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -482,7 +483,7 @@ class ResumeIntake(Base):
     )
 
     structured_data: Mapped[dict | None] = mapped_column(
-        JSON,
+        JSON(none_as_null=True),
         nullable=True,
     )
 
@@ -766,4 +767,25 @@ class Offer(Base):
     )
     updated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, onupdate=func.now()
+    )
+
+
+class ResumeFile(Base):
+    """
+    Original resume bytes, kept only while the resume is being processed.
+
+    Rows are deleted as soon as extraction and ATS evaluation are complete
+    (see data_retention.py), so no resume files are stored long term and the
+    app needs no persistent disk.
+    """
+
+    __tablename__ = "resume_files"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    stored_filename: Mapped[str] = mapped_column(
+        String(80), unique=True, nullable=False, index=True
+    )
+    content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )

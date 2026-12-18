@@ -1,3 +1,4 @@
+from app import resume_storage
 
 from datetime import datetime, timezone
 
@@ -179,11 +180,7 @@ def test_candidate_email_with_valid_resume_is_processed(
 ):
     db, message = test_db
 
-    monkeypatch.setattr(
-        inbox_service,
-        "RESUME_STORAGE_DIR",
-        str(tmp_path),
-    )
+    monkeypatch.setattr(resume_storage, "RESUME_STORAGE_DIR", tmp_path)
 
     (tmp_path / "stored-resume.pdf").write_bytes(b"test resume content")
 

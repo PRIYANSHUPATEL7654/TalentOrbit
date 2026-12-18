@@ -1,3 +1,4 @@
+from app import resume_storage
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -77,11 +78,7 @@ def test_successful_resume_processing(monkeypatch, tmp_path):
         db.commit()
         db.refresh(attachment)
 
-        monkeypatch.setattr(
-            resume_service,
-            "RESUME_STORAGE_DIR",
-            tmp_path,
-        )
+        monkeypatch.setattr(resume_storage, "RESUME_STORAGE_DIR", tmp_path)
 
         monkeypatch.setattr(
             resume_service,
@@ -145,11 +142,7 @@ def test_missing_resume_file_marks_processing_failed(
         db.commit()
         db.refresh(attachment)
 
-        monkeypatch.setattr(
-            resume_service,
-            "RESUME_STORAGE_DIR",
-            tmp_path,
-        )
+        monkeypatch.setattr(resume_storage, "RESUME_STORAGE_DIR", tmp_path)
 
         result = resume_service.process_pending_resume_attachments(
             db,
@@ -163,7 +156,7 @@ def test_missing_resume_file_marks_processing_failed(
         assert result["failed"] == 1
 
         assert attachment.processing_status == "failed"
-        assert "not found" in attachment.processing_error.lower()
+        assert "no longer available" in attachment.processing_error.lower()
 
         assert db.query(ResumeIntake).count() == 0
 
@@ -201,7 +194,7 @@ def test_only_selected_attachments_are_processed(monkeypatch, tmp_path):
         parsed_filenames = []
         matched_intakes = []
 
-        monkeypatch.setattr(resume_service, "RESUME_STORAGE_DIR", tmp_path)
+        monkeypatch.setattr(resume_storage, "RESUME_STORAGE_DIR", tmp_path)
         monkeypatch.setattr(
             resume_service,
             "parse_resume",
@@ -309,7 +302,7 @@ def test_matching_failure_does_not_fail_resume_extraction(
         db.commit()
         db.refresh(attachment)
 
-        monkeypatch.setattr(resume_service, "RESUME_STORAGE_DIR", tmp_path)
+        monkeypatch.setattr(resume_storage, "RESUME_STORAGE_DIR", tmp_path)
         monkeypatch.setattr(
             resume_service,
             "parse_resume",

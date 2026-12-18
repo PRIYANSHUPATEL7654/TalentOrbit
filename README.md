@@ -42,6 +42,7 @@ Backend modules (`backend/app/`):
 | `assessment_service.py` | Question generation and validation, token creation |
 | `offer_service.py` | Offer creation, delivery, expiry, concurrency-safe acceptance |
 | `recovery_service.py` | Retries failed work and expires overdue items on every sync |
+| `data_retention.py` | Deletes resume files after processing and details of non-application emails |
 | `security.py` | Rate limiting for public token endpoints |
 
 ## 3. Technology stack
@@ -157,7 +158,7 @@ Scopes requested: read inbox messages and send email. Only messages received **a
 
 ## 10. Gemini configuration
 
-Set `GEMINI_API_KEY` (Google AI Studio) and optionally `GEMINI_MODEL`. Gemini is used for three tasks:
+Set `GEMINI_API_KEY` (Google AI Studio), and optionally `GEMINI_MODEL` and `GEMINI_FALLBACK_MODEL` (another Gemini model, used only when the main one stays overloaded or times out). Gemini is used for three tasks:
 
 - Email classification: is this an application?
 - ATS scoring.
@@ -165,7 +166,7 @@ Set `GEMINI_API_KEY` (Google AI Studio) and optionally `GEMINI_MODEL`. Gemini is
 
 Each call uses structured JSON output validated with Pydantic. Calls are retried with exponential backoff on 408, 429 and 5xx responses, timeouts and invalid output.
 
-**These calls are billable.** The automated tests mock Gemini completely and never call it.
+**Cost.** A key from Google AI Studio on a project **without billing** uses the free tier, so it can never be charged; on the free tier Google may use requests (including resume text) to improve its products, and daily limits apply. With billing enabled the calls are billable. The automated tests mock Gemini completely and never call it.
 
 ## 11. Running the backend
 
@@ -198,6 +199,7 @@ Open http://localhost:5173. For a production build, run `npm run build`; the out
    - **Invite:** candidates at or above the job's ATS threshold, for jobs that still have a vacancy, receive an assessment invitation by email.
    - **Retry:** pending or failed messages are retried, up to a capped number of attempts.
    - **Recovery sweep:** see the next list.
+   - **Cleanup:** resume files whose processing is finished are deleted, and emails that were not applications keep only their Gmail id (see §20).
 3. The candidate opens `/assessment/<token>`, accepts the integrity policy and starts. The server timer begins at that moment.
 4. On submission, timeout or termination, the server scores the assessment. A pass creates an offer, which is emailed to the candidate.
 5. The candidate opens `/offer/<token>` and accepts or declines. On acceptance a position is allocated atomically. If no position is left, the candidate sees *position unavailable*.
@@ -228,7 +230,7 @@ Resume text is wrapped in delimiters and treated as untrusted data, which defend
 
 ## 15. AI assessment generation
 
-Gemini generates `assessment_question_count` multiple-choice questions for the job: four options, one correct answer, plus a topic and difficulty, mixed roughly 30% easy, 50% medium and 20% hard.
+Gemini generates `assessment_question_count` multiple-choice questions for the job, in batches of 15 (each batch is told which questions already exist, and repeats are replaced): four options, one correct answer, plus a topic and difficulty, mixed roughly 30% easy, 50% medium and 20% hard.
 
 The server rejects a set with the wrong count, duplicate questions or bad options. Correct answers and explanations **never leave the server**. Each candidate has exactly one assessment; if delivery is retried, the questions are reused and the token is rotated. Tokens are 256-bit random values, and only their SHA-256 hash is stored.
 
@@ -302,7 +304,10 @@ Public token endpoints are rate-limited per client (`PUBLIC_RATE_LIMIT_PER_MINUT
 - **Tokens and secrets:** candidate links use 256-bit tokens that are stored only as hashes. Gmail refresh tokens are encrypted with Fernet, and the OAuth `state` parameter is signed.
 - **Request handling:** CORS only allows `FRONTEND_URL` and a limited set of methods and headers. Request models reject unknown fields.
 - **AI and exports:** untrusted resume and job text is isolated in AI prompts, and CSV formula injection is neutralized.
-- **Data minimization:** email bodies are not stored. Integrity monitoring collects no camera, microphone, screenshot or keystroke data.
+- **Data minimization:**
+  - Original resume files are held in the database (`resume_files`) only while they are processed. Once extraction and every ATS evaluation are finished or out of retries, the file is deleted; the extracted summary (name, contact, skills, experience, education) and the scores remain. Full resume sections are not stored.
+  - Email bodies are never stored. Emails that are not applications keep only their Gmail id, so they are never processed twice; sender, subject and AI notes are removed.
+  - Integrity monitoring collects no camera, microphone, screenshot or keystroke data.
 - **Secret files:** they are excluded by `.gitignore` and are not included in the release ZIP.
 
 ## 21. Testing
@@ -375,7 +380,7 @@ During the run, Gemini's main model was overloaded (HTTP 503/504). This led to t
 
 ## Deployment
 
-The project deploys to **Render** (API and PostgreSQL) and **Firebase Hosting** (frontend), using GitHub Actions for CI/CD. Every push to `main` that passes CI is deployed automatically. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for setup, costs and rollback.
+The project deploys **for free** to **Render** (API, free plan), **Neon** (PostgreSQL, free plan) and **Firebase Hosting** (frontend), using GitHub Actions for CI/CD. On the free plan the API sleeps after about 15 minutes idle and takes 30–60 seconds to wake. Every push to `main` that passes CI is deployed automatically. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for setup, costs and rollback.
 
 ## 22. Troubleshooting
 
@@ -403,4 +408,6 @@ The project deploys to **Render** (API and PostgreSQL) and **Firebase Hosting** 
 - **Offer terms are not editable per candidate**: they are taken from the job's terms, and there is no e-signature.
 - **Email is sent through the connected Gmail account**, so Gmail's daily sending limits apply.
 - **Gemini output quality** depends on the configured model. The ATS rubric is versioned so that it can be re-scored after a change.
+- **Original resumes are not kept.** After processing only the extracted summary and scores remain, so HR cannot re-download a candidate's original file, and a resume cannot be re-scored against a job created later.
+- **Free hosting sleeps when idle**, so the first request after a quiet period is slow.
 - **The Google OAuth app must be published** ("In production"). In Testing mode, Google expires Gmail refresh tokens after 7 days, and sync then fails until HR reconnects Gmail.

@@ -1,3 +1,4 @@
+from app import resume_storage
 
 import pytest
 
@@ -234,11 +235,7 @@ def prepare_resume(monkeypatch, tmp_path):
     resume_file = tmp_path / "resume.pdf"
     resume_file.write_bytes(b"test resume content")
 
-    monkeypatch.setattr(
-        matching_service,
-        "RESUME_STORAGE_DIR",
-        tmp_path,
-    )
+    monkeypatch.setattr(resume_storage, "RESUME_STORAGE_DIR", tmp_path)
 
     monkeypatch.setattr(
         matching_service,

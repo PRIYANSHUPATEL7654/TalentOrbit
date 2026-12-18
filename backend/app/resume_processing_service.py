@@ -3,7 +3,6 @@ import hashlib
 import logging
 from datetime import datetime, timezone
 from email.utils import parseaddr
-from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -17,7 +16,7 @@ from app.models import (
 )
 from app.job_matching_service import evaluate_resume_intake_for_active_jobs
 from app.resume_parser import normalize_email, parse_resume
-from app.resume_storage import RESUME_STORAGE_DIR
+from app.resume_storage import read_resume_file
 
 
 logger = logging.getLogger(__name__)
@@ -140,16 +139,12 @@ def process_pending_resume_attachments(
         attachment_id = attachment.id
 
         try:
-            file_path = (
-                Path(RESUME_STORAGE_DIR) / attachment.stored_filename
-            )
+            file_content = read_resume_file(db, attachment.stored_filename)
 
-            if not file_path.is_file():
+            if file_content is None:
                 raise FileNotFoundError(
-                    f"Stored resume file not found: {attachment.stored_filename}"
+                    "The downloaded resume is no longer available."
                 )
-
-            file_content = file_path.read_bytes()
 
             if not file_content:
                 raise ValueError("The stored resume file is empty.")
@@ -217,7 +212,9 @@ def process_pending_resume_attachments(
             intake.skills = parsed_data.get("skills") or []
             intake.experience_years = parsed_data.get("experience_years")
             intake.education = parsed_data.get("education")
-            intake.structured_data = parsed_data.get("sections") or {}
+            # Full resume sections are not needed after ATS scoring; only the
+            # summary fields above are kept.
+            intake.structured_data = None
             intake.content_sha256 = content_hash
             intake.requested_role = None
 

@@ -301,9 +301,7 @@ def lifecycle(monkeypatch, tmp_path):
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[dependencies.get_current_user] = override_user
 
-    storage = tmp_path / "resumes"
-    for module in (resume_storage, resume_service, inbox_service, matching_service):
-        monkeypatch.setattr(module, "RESUME_STORAGE_DIR", storage)
+    monkeypatch.setattr(resume_storage, "RESUME_STORAGE_DIR", tmp_path / "legacy-resumes")
     monkeypatch.setattr(main_module, "pg_insert", sqlite_insert)
     monkeypatch.setattr(main_module, "build_authenticated_gmail_service", lambda token: gmail)
     monkeypatch.setattr(matching_service, "build_authenticated_gmail_service", lambda token: gmail)

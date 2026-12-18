@@ -3,7 +3,6 @@ import contextvars
 import logging
 import os
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -29,7 +28,7 @@ from app.models import (
     ResumeIntake,
 )
 from app.resume_parser import extract_text
-from app.resume_storage import RESUME_STORAGE_DIR
+from app.resume_storage import read_resume_file
 
 
 logger = logging.getLogger(__name__)
@@ -353,22 +352,18 @@ def _sync_candidate_from_match(
     ensure_assessment_invitation(db, candidate, job, gmail_service=gmail_service)
 
 
-def _load_resume_text(attachment: GmailAttachment) -> str:
-    stored_filename = Path(attachment.stored_filename)
+def _load_resume_text(db: Session, attachment: GmailAttachment) -> str:
+    content = read_resume_file(db, attachment.stored_filename)
 
-    if stored_filename.name != attachment.stored_filename:
-        raise ValueError("Invalid stored resume filename.")
-
-    resume_path = Path(RESUME_STORAGE_DIR) / stored_filename
-
-    if not resume_path.is_file():
+    if content is None:
         raise FileNotFoundError(
-            "Original resume file was not found in storage."
+            "The original resume is no longer stored; it was removed after "
+            "processing completed."
         )
 
     resume_text = extract_text(
         attachment.original_filename,
-        resume_path.read_bytes(),
+        content,
     )
 
     if not resume_text.strip():
@@ -525,7 +520,7 @@ def evaluate_resume_intake_for_active_jobs(
 
         try:
             if resume_text is None:
-                resume_text = _load_resume_text(attachment)
+                resume_text = _load_resume_text(db, attachment)
 
             evaluation = evaluate_resume_for_job(
                 resume_text=resume_text,

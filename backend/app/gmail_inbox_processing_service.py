@@ -1,7 +1,6 @@
 
 import logging
 from datetime import datetime, timezone
-from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -24,7 +23,7 @@ from app.resume_processing_service import (
     find_duplicate_intake,
     process_pending_resume_attachments,
 )
-from app.resume_storage import RESUME_STORAGE_DIR
+from app.resume_storage import read_resume_file
 
 
 logger = logging.getLogger(__name__)
@@ -202,16 +201,13 @@ def process_gmail_inbox_message(
             stored_attachment = downloaded_by_gmail_id[
                 attachment_info["attachment_id"]
             ]
-            file_path = (
-                Path(RESUME_STORAGE_DIR)
-                / (stored_attachment.stored_filename or "")
-            )
+            content = read_resume_file(db, stored_attachment.stored_filename)
             duplicate = None
-            if stored_attachment.stored_filename and file_path.is_file():
+            if content is not None:
                 duplicate = find_duplicate_intake(
                     db,
                     message_record.user_id,
-                    compute_sha256(file_path.read_bytes()),
+                    compute_sha256(content),
                     exclude_attachment_id=stored_attachment.id,
                 )
             if duplicate is not None:
@@ -251,24 +247,15 @@ def process_gmail_inbox_message(
                 gmail_attachment_id
             ]
 
-            if not stored_attachment.stored_filename:
-                raise RuntimeError(
-                    "A downloaded attachment has no stored filename."
-                )
-
-            file_path = (
-                Path(RESUME_STORAGE_DIR)
-                / stored_attachment.stored_filename
-            )
-
-            if not file_path.is_file():
+            content = read_resume_file(db, stored_attachment.stored_filename)
+            if content is None:
                 raise FileNotFoundError(
-                    "A stored Gmail attachment file could not be found."
+                    "A downloaded Gmail attachment is no longer available."
                 )
 
             document_text = extract_text(
                 stored_attachment.original_filename,
-                file_path.read_bytes(),
+                content,
             )
 
             classifier_attachments.append(

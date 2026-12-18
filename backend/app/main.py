@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.data_retention import purge_processed_data
 from app.config import settings
 from app.database import get_db
 from app.firebase_auth import verify_firebase_id_token
@@ -619,6 +620,13 @@ def sync_gmail_messages(
             logging.exception("Recruitment recovery sweep failed")
             recovery = {"errors": 1}
 
+        try:
+            retention = purge_processed_data(db, current_user.id)
+        except Exception:
+            db.rollback()
+            logging.exception("Data retention cleanup failed")
+            retention = {"errors": 1}
+
         stats = {
             "messages_found": len(messages),
             "new_messages_registered": registered_count,
@@ -627,6 +635,7 @@ def sync_gmail_messages(
             "resumes_processed": resumes_processed,
             "matches_evaluated": matches_evaluated_total,
             "recovery": recovery,
+            "retention": retention,
         }
         outcome = (
             "completed_with_errors"
@@ -657,6 +666,7 @@ def sync_gmail_messages(
             "matches_evaluated": matches_evaluated_total,
             "notifications_created": notifications_created_total,
             "recovery": recovery,
+            "retention": retention,
             "message": "Gmail synchronization and recruitment processing completed.",
         }
 

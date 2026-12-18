@@ -19,7 +19,6 @@ Usage (from backend/):
 import argparse
 import os
 import sys
-import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -77,8 +76,6 @@ def build_app():
     import app.gmail_inbox_processing_service as inbox_service
     import app.job_matching_service as matching_service
     import app.main as main_module
-    import app.resume_processing_service as resume_service
-    import app.resume_storage as resume_storage
     from app.config import settings
     from app.database import SessionLocal
     from app.main import app
@@ -88,9 +85,6 @@ def build_app():
     gmail = FakeGmail()
     gemini = FakeGemini()
 
-    storage = Path(tempfile.mkdtemp(prefix="talentorbit-e2e-"))
-    for module in (resume_storage, resume_service, inbox_service, matching_service):
-        module.RESUME_STORAGE_DIR = storage
     main_module.build_authenticated_gmail_service = lambda token: gmail
     matching_service.build_authenticated_gmail_service = lambda token: gmail
     inbox_service.classify_gmail_email = gemini.classify

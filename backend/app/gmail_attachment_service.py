@@ -1,6 +1,5 @@
 import logging
 from datetime import datetime, timezone
-from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -66,8 +65,6 @@ def process_gmail_message_attachments(
             result["duplicates_skipped"] += 1
             continue
 
-        saved_file_path = None
-
         try:
             # Download attachment from Gmail.
             file_data = download_resume_attachment(
@@ -76,13 +73,12 @@ def process_gmail_message_attachments(
                 attachment_info,
             )
 
-            # Validate and save the file.
+            # Validate and keep the file temporarily (committed with the record).
             saved_file = save_resume_file(
+                db,
                 attachment_info["filename"],
                 file_data,
             )
-
-            saved_file_path = Path(saved_file["storage_path"])
 
             # Update an existing failed record or create a new record.
             if existing_attachment:
@@ -107,12 +103,9 @@ def process_gmail_message_attachments(
             result["downloaded"] += 1
 
         except IntegrityError:
+            # Another attempt registered it first; the rollback discards
+            # this copy of the file as well.
             db.rollback()
-
-            # Remove the file if another processing attempt registered it first.
-            if saved_file_path and saved_file_path.exists():
-                saved_file_path.unlink()
-
             result["duplicates_skipped"] += 1
 
         except Exception as error:
@@ -123,10 +116,6 @@ def process_gmail_message_attachments(
                 attachment_id,
                 error,
             )
-
-            # Remove an incomplete or unused file.
-            if saved_file_path and saved_file_path.exists():
-                saved_file_path.unlink()
 
             # Record the failure or update the existing failed record.
             try:

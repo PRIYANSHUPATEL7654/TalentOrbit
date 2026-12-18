@@ -1,40 +1,27 @@
-# Render Blueprint for the TalentOrbit API and its PostgreSQL database.
-# Create it once in the Render dashboard: New → Blueprint → select this repo.
+# Render Blueprint for the TalentOrbit API - FREE plan, no credit card needed.
+# Create it once in the Render dashboard: New -> Blueprint -> select this repo.
 # Secrets marked "sync: false" are entered in the dashboard (never committed).
+#
+# The database is a free Neon PostgreSQL project (see docs/DEPLOYMENT.md);
+# paste its connection string as DATABASE_URL. Migrations run when the
+# container starts. No disk is needed: resumes are deleted after processing.
 #
 # Deploys are triggered by .github/workflows/deploy.yml (deploy hook) only after
 # CI passes on main, so autoDeploy is off here.
-
-databases:
-  - name: talentorbit-db
-    plan: basic-256mb
-    region: singapore
-    databaseName: talentorbit
-    user: talentorbit_app
-    postgresMajorVersion: "18"
 
 services:
   - type: web
     name: talentorbit-api
     runtime: docker
-    plan: starter
+    plan: free
     region: singapore
     dockerfilePath: ./backend/Dockerfile
     dockerContext: .
     autoDeploy: false
     healthCheckPath: /health
-    preDeployCommand: python -m alembic -c ../alembic.ini upgrade head
-    disk:
-      name: resumes
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: DATABASE_URL
-        fromDatabase:
-          name: talentorbit-db
-          property: connectionString
-      - key: RESUME_STORAGE_DIR
-        value: /var/data/resumes
+        sync: false # Neon connection string: postgresql://...neon.tech/neondb?sslmode=require
       - key: FRONTEND_URL
         sync: false # e.g. https://talentorbit-24c5b.web.app
       - key: FIREBASE_SERVICE_ACCOUNT_JSON
@@ -50,8 +37,8 @@ services:
       - key: OAUTH_STATE_SECRET
         generateValue: true
       - key: GEMINI_API_KEY
-        sync: false
+        sync: false # free-tier key from Google AI Studio (no billing enabled)
       - key: GEMINI_MODEL
         value: gemini-3.8-flash
       - key: GEMINI_FALLBACK_MODEL
-        sync: false # optional, e.g. gemini-3.5-flash; used only when the main model is overloaded
+        value: gemini-3.5-flash # used only when the main model is overloaded

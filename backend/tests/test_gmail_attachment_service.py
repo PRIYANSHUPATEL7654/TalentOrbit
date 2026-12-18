@@ -91,7 +91,7 @@ def test_successful_attachment_download_and_storage(
     monkeypatch.setattr(
         attachment_service,
         "save_resume_file",
-        lambda filename, data: {
+        lambda db, filename, data: {
             "mime_type": "application/pdf",
             "size": len(data),
             "stored_filename": "unique-resume.pdf",
@@ -254,7 +254,7 @@ def test_failed_attachment_can_be_retried_successfully(
     monkeypatch.setattr(
         attachment_service,
         "save_resume_file",
-        lambda filename, data: {
+        lambda db, filename, data: {
             "mime_type": "application/pdf",
             "size": len(data),
             "stored_filename": "retried-resume.pdf",
