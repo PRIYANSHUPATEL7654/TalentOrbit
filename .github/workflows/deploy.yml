@@ -1,8 +1,12 @@
 name: Deploy
 
 # Runs only after CI succeeds on main: deploys the API to Render (migrations
-# run in Render's pre-deploy step), waits until the new commit is live, then
+# run when the container starts), waits until the new commit is live, then
 # publishes the frontend to Firebase Hosting.
+#
+# Nothing is deployed until the repository variable DEPLOY_ENABLED is "true"
+# (set it after the one-time setup in docs/DEPLOYMENT.md); until then the job
+# is skipped instead of failing.
 on:
   workflow_run:
     workflows: [CI]
@@ -20,8 +24,9 @@ permissions:
 jobs:
   deploy:
     if: >-
+      vars.DEPLOY_ENABLED == 'true' && (
       github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
     runs-on: ubuntu-latest
     environment: production
     env:

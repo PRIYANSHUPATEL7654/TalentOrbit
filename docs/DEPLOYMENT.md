@@ -126,6 +126,8 @@ Variables (these are public values that end up in the browser bundle):
 | `VITE_API_BASE_URL` | `https://<service>.onrender.com` |
 | `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID` | from Firebase web config |
 
+Finally, add the variable `DEPLOY_ENABLED` with the value `true`. Until it exists, the Deploy workflow is skipped (CI still runs on every push), so nothing half-configured goes live.
+
 Optional: under **Settings → Environments → production**, add required reviewers if you want to approve each release manually. Also add a branch protection rule on `main` requiring the CI checks to pass.
 
 ## Day-to-day
