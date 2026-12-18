@@ -1,4 +1,6 @@
 
+import logging
+
 from fastapi import Depends, Header, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -7,6 +9,8 @@ from app.database import get_db
 from app.firebase_auth import verify_firebase_id_token
 from app.models import User
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+logger = logging.getLogger(__name__)
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -27,7 +31,14 @@ def get_current_user(
 
     try:
         firebase_user = verify_firebase_id_token(token)
-    except Exception:
+    except Exception as exc:
+        # The cause (bad server credentials vs. a bad token) matters for
+        # operators; the token itself is never logged.
+        logger.warning(
+            "Firebase token verification failed: %s: %s",
+            type(exc).__name__,
+            str(exc)[:300],
+        )
         raise HTTPException(
             status_code=401,
             detail="Invalid or expired Firebase token.",

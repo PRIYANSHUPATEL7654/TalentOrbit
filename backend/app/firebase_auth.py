@@ -42,4 +42,7 @@ def verify_firebase_id_token(token: str) -> dict:
         token,
         app=get_firebase_app(),
         check_revoked=True,
+        # Fresh cloud hosts can run a few seconds behind Google's clock, which
+        # otherwise rejects brand-new tokens as "used too early".
+        clock_skew_seconds=10,
     )
