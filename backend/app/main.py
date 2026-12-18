@@ -453,6 +453,11 @@ def sync_gmail_messages(
         # Recover at most two days, but never before activation.
         recovery_cutoff = now - timedelta(days=2)
         effective_cutoff = max(activation_cutoff, recovery_cutoff)
+        # Gmail timestamps have millisecond precision; compare at the same
+        # precision so a message from the activation millisecond is kept.
+        effective_cutoff = effective_cutoff.replace(
+            microsecond=effective_cutoff.microsecond // 1000 * 1000
+        )
         after_timestamp = int(effective_cutoff.timestamp())
 
         messages = []
