@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     oauth_state_secret: str = ""
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
+    # Optional second Gemini model used only when the main one is overloaded.
+    gemini_fallback_model: str = ""
     gemini_max_attempts: int = 3
     gemini_retry_base_seconds: float = 2.0
     gemini_timeout_seconds: float = 120.0

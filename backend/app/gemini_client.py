@@ -75,17 +75,14 @@ def _backoff_seconds(attempt: int, exc: Exception) -> float:
     return min(delay, 60.0) + random.uniform(0, base / 2 if base else 0)
 
 
-def generate_structured(
+def _call_model(
+    model: str,
     prompt: str,
     schema: type[SchemaT],
-    *,
-    temperature: float = 0.1,
-    operation: str = "gemini_request",
-) -> SchemaT:
-    """Call Gemini and return a schema-validated object, retrying safely."""
-
-    if not settings.gemini_api_key:
-        raise GeminiConfigurationError("Gemini API key is not configured.")
+    temperature: float,
+    operation: str,
+) -> tuple[SchemaT | None, Exception | None]:
+    """Try one model with retries. Returns (result, None) or (None, last_error)."""
 
     attempts = max(1, settings.gemini_max_attempts)
     last_error: Exception | None = None
@@ -100,7 +97,7 @@ def generate_structured(
             )
 
             response = client.models.generate_content(
-                model=settings.gemini_model,
+                model=model,
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
@@ -112,30 +109,32 @@ def generate_structured(
             parsed = getattr(response, "parsed", None)
 
             if isinstance(parsed, schema):
-                return parsed
+                return parsed, None
 
             if parsed is not None and isinstance(parsed, dict):
-                return schema.model_validate(parsed)
+                return schema.model_validate(parsed), None
 
             text = getattr(response, "text", None)
             if not text:
                 raise ValueError("Gemini returned an empty response.")
 
-            return schema.model_validate_json(text)
+            return schema.model_validate_json(text), None
 
         except (ValidationError, ValueError) as exc:
             last_error = exc
             logger.warning(
-                "%s: invalid Gemini output on attempt %s/%s",
+                "%s: invalid Gemini output from %s on attempt %s/%s",
                 operation,
+                model,
                 attempt,
                 attempts,
             )
         except Exception as exc:  # noqa: BLE001 - classified below
             last_error = exc
             logger.warning(
-                "%s: Gemini call failed on attempt %s/%s (%s)",
+                "%s: %s call failed on attempt %s/%s (%s)",
                 operation,
+                model,
                 attempt,
                 attempts,
                 type(exc).__name__,
@@ -146,9 +145,53 @@ def generate_structured(
         if attempt < attempts:
             _sleep(_backoff_seconds(attempt, last_error))
 
-    logger.error("%s: Gemini unavailable after %s attempt(s)", operation, attempts)
+    return None, last_error
+
+
+def _is_capacity_error(exc: Exception | None) -> bool:
+    """Overload, rate limit or timeout: another model may still answer."""
+    if exc is None or isinstance(exc, (ValidationError, ValueError)):
+        return False
+    code = _status_code(exc)
+    return code is None or code in RETRYABLE_STATUS_CODES
+
+
+def generate_structured(
+    prompt: str,
+    schema: type[SchemaT],
+    *,
+    temperature: float = 0.1,
+    operation: str = "gemini_request",
+) -> SchemaT:
+    """
+    Call Gemini and return a schema-validated object, retrying safely.
+
+    If the configured model stays overloaded or times out after all retries
+    and GEMINI_FALLBACK_MODEL is set, the same request is tried once more on
+    the fallback model (same provider). Invalid output never triggers fallback.
+    """
+
+    if not settings.gemini_api_key:
+        raise GeminiConfigurationError("Gemini API key is not configured.")
+
+    models = [settings.gemini_model]
+    fallback = (settings.gemini_fallback_model or "").strip()
+    if fallback and fallback != settings.gemini_model:
+        models.append(fallback)
+
+    last_error: Exception | None = None
+    for index, model in enumerate(models):
+        if index > 0:
+            if not _is_capacity_error(last_error):
+                break
+            logger.warning("%s: falling back to %s", operation, model)
+        result, last_error = _call_model(model, prompt, schema, temperature, operation)
+        if result is not None:
+            return result
+
+    logger.error("%s: Gemini unavailable (%s)", operation, ", ".join(models))
     raise GeminiUnavailableError(
-        f"{operation} failed after {attempts} attempt(s)."
+        f"{operation} failed after {max(1, settings.gemini_max_attempts)} attempt(s)."
     ) from last_error
 
 

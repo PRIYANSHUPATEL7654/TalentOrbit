@@ -242,7 +242,7 @@ class FakeGemini:
         return AssessmentQuestionSet(
             questions=[
                 AssessmentQuestion(
-                    question=f"Which statement about topic number {i} is correct?",
+                    question=f"Which statement about topic number {self.generation_calls}-{i} is correct?",
                     options=[f"Option A{i}", f"Option B{i}", f"Option C{i}", f"Option D{i}"],
                     correct_option=CORRECT_OPTION,
                     explanation="Option B is the correct statement.",

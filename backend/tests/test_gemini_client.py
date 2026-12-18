@@ -26,10 +26,11 @@ class ApiError(Exception):
 def install_client(monkeypatch, outcomes):
     """Each outcome is an exception to raise or a response to return."""
 
-    calls = {"count": 0, "sleeps": []}
+    calls = {"count": 0, "sleeps": [], "models": []}
 
     class FakeModels:
         def generate_content(self, **kwargs):
+            calls["models"].append(kwargs["model"])
             outcome = outcomes[calls["count"]]
             calls["count"] += 1
             if isinstance(outcome, Exception):
@@ -43,6 +44,8 @@ def install_client(monkeypatch, outcomes):
     monkeypatch.setattr(gemini_client.settings, "gemini_api_key", "key")
     monkeypatch.setattr(gemini_client.settings, "gemini_max_attempts", 3)
     monkeypatch.setattr(gemini_client.settings, "gemini_retry_base_seconds", 1.0)
+    monkeypatch.setattr(gemini_client.settings, "gemini_model", "primary-model")
+    monkeypatch.setattr(gemini_client.settings, "gemini_fallback_model", "")
     return calls
 
 
@@ -133,3 +136,32 @@ def test_rate_limiter_blocks_after_limit():
     assert all(limiter.check("client", 3) for _ in range(3))
     assert limiter.check("client", 3) is False
     assert limiter.check("other-client", 3) is True
+
+
+def test_overloaded_primary_falls_back_to_configured_model(monkeypatch):
+    calls = install_client(monkeypatch, [
+        ApiError(503), ApiError(503), ApiError(504),
+        SimpleNamespace(parsed=Answer(value=5), text=None),
+    ])
+    monkeypatch.setattr(gemini_client.settings, "gemini_fallback_model", "backup-model")
+
+    assert generate_structured("prompt", Answer).value == 5
+    assert calls["models"] == ["primary-model"] * 3 + ["backup-model"]
+
+
+def test_no_fallback_when_not_configured(monkeypatch):
+    calls = install_client(monkeypatch, [ApiError(503)] * 3)
+
+    with pytest.raises(GeminiUnavailableError):
+        generate_structured("prompt", Answer)
+    assert calls["models"] == ["primary-model"] * 3
+
+
+def test_invalid_output_does_not_trigger_fallback(monkeypatch):
+    bad = SimpleNamespace(parsed=None, text='{"value": "x"}')
+    calls = install_client(monkeypatch, [bad, bad, bad])
+    monkeypatch.setattr(gemini_client.settings, "gemini_fallback_model", "backup-model")
+
+    with pytest.raises(GeminiUnavailableError):
+        generate_structured("prompt", Answer)
+    assert calls["models"] == ["primary-model"] * 3

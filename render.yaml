@@ -53,3 +53,5 @@ services:
         sync: false
       - key: GEMINI_MODEL
         value: gemini-3.8-flash
+      - key: GEMINI_FALLBACK_MODEL
+        sync: false # optional, e.g. gemini-3.5-flash; used only when the main model is overloaded
