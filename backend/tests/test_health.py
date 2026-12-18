@@ -20,10 +20,10 @@ def test_health_endpoint():
     response = client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {
-        "status": "healthy",
-        "application": "TalentOrbit",
-    }
+    data = response.json()
+    assert data["status"] == "healthy"
+    assert data["application"] == "TalentOrbit"
+    assert "commit" in data
 
 
 def test_api_v1_endpoint():

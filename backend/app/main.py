@@ -1,4 +1,5 @@
 import logging
+import os
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.responses import RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -75,6 +76,9 @@ def health_check():
     return {
         "status": "healthy",
         "application": settings.app_name,
+        # Set by the hosting platform (Render: RENDER_GIT_COMMIT); lets the
+        # deploy pipeline confirm the new backend is live before the frontend.
+        "commit": os.getenv("RENDER_GIT_COMMIT") or os.getenv("APP_COMMIT") or None,
     }
 
 

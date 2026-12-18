@@ -1,0 +1,16 @@
+**/.env
+**/.env.*
+!**/.env.example
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/node_modules
+frontend
+backups
+backend/secrets
+backend/storage
+backend/tests
+**/*.bak
+**/*.dump
+**/*.zip
+.git
