@@ -328,7 +328,41 @@ $env:TALENTORBIT_TEST_DATABASE_URL = "postgresql+psycopg://tester:tester@localho
 backend\.venv\Scripts\python -m pytest backend\tests\test_postgres_concurrency.py -q
 ```
 
-Results at release: backend **138 passed, 3 skipped** (the PostgreSQL tests are skipped without a test DB; they passed 3 out of 3 runs against a disposable PostgreSQL 17 container); frontend **18 tests passed**, lint clean and build successful. The migration chain was verified on an empty PostgreSQL database: `alembic upgrade head`, then `alembic check`, then a downgrade and re-upgrade. A clean install from the release ZIP was also checked on this Windows machine: a fresh venv with `pip install -r requirements.txt` ran the backend tests, and `npm ci` ran lint, tests and the build. That check did not use live Firebase, Gmail or Gemini credentials.
+**Browser end-to-end tests (Playwright).** These run the real React app, the real FastAPI backend, a real PostgreSQL database and the Firebase Auth emulator. Gmail and Gemini are faked inside `backend/tests/e2e_server.py`, which refuses to start unless the database name ends in `_e2e`. Java (for the emulator) and Docker are required:
+
+```powershell
+docker run -d --rm --name talentorbit-e2e-db -e POSTGRES_USER=e2e -e POSTGRES_PASSWORD=e2e -e POSTGRES_DB=talentorbit_e2e -p 127.0.0.1:55434:5432 postgres:18-alpine
+```
+
+```powershell
+cd frontend
+npx playwright install chromium
+npm run test:e2e
+```
+
+The suite runs one complete cycle through the UI:
+
+1. An admin approves a new HR sign-up.
+2. HR creates a job (including a validation error) and syncs three emailed applications.
+3. One candidate is terminated after three integrity violations.
+4. Two candidates pass, one of them after a warning and a page refresh. Both receive offers.
+5. The first acceptance takes the only position; the second is told it is unavailable.
+6. HR sees the outcomes in Offers, Candidates and Jobs, and downloads a CSV.
+
+**Results at release:**
+
+- **Backend:** 141 passed, including the 3 PostgreSQL concurrency tests run against PostgreSQL 18.
+- **Frontend:** 18 component tests passed; lint and build are clean.
+- **Playwright:** all 7 tests passed on 3 consecutive runs.
+- **Migrations:** the chain was verified on an empty database: `alembic upgrade head`, `alembic check`, then a downgrade and re-upgrade.
+- **API image:** it builds, migrates, passes its health check and runs Tesseract.
+- **Release ZIP:** a clean install from the ZIP passed on this Windows machine.
+
+Every one of these checks also runs in GitHub Actions (`.github/workflows/ci.yml`).
+
+## Deployment
+
+The project deploys to **Render** (API and PostgreSQL) and **Firebase Hosting** (frontend), using GitHub Actions for CI/CD. Every push to `main` that passes CI is deployed automatically. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for setup, costs and rollback.
 
 ## 22. Troubleshooting
 
@@ -337,7 +371,7 @@ Results at release: backend **138 passed, 3 skipped** (the PostgreSQL tests are 
 | "Firebase service-account file was not found" | Check `FIREBASE_SERVICE_ACCOUNT_PATH`. It is relative to `backend/`. |
 | 403 "account is inactive or awaiting approval" | An administrator must approve the HR account. |
 | Gmail `redirect_uri_mismatch` | The redirect URI in Google Cloud must match `GOOGLE_REDIRECT_URI` exactly. |
-| Gmail `invalid_grant` | The token was revoked or expired. Click **Connect Gmail** again. |
+| Gmail `invalid_grant` | The token was revoked or expired. In Testing mode, Google expires tokens after 7 days, so publish the OAuth app, then click **Connect Gmail** again. |
 | Sync returns 409 | A sync is already running. The lock expires after `GMAIL_SYNC_LOCK_MINUTES`. |
 | Sync shows "completed with errors" | Failed messages and evaluations are retried automatically on the next sync. See the Gmail panel for the last error. |
 | Gemini 429 / quota | Retried with backoff. If it persists, check quota and billing in Google AI Studio, then sync again. |
@@ -356,4 +390,4 @@ Results at release: backend **138 passed, 3 skipped** (the PostgreSQL tests are 
 - **Offer terms are not editable per candidate**: they are taken from the job's terms, and there is no e-signature.
 - **Email is sent through the connected Gmail account**, so Gmail's daily sending limits apply.
 - **Gemini output quality** depends on the configured model. The ATS rubric is versioned so that it can be re-scored after a change.
-- **No end-to-end browser test suite**: Playwright is not included. The frontend tests are component-level tests with a mocked API.
+- **The Google OAuth app must be published** ("In production"). In Testing mode, Google expires Gmail refresh tokens after 7 days, and sync then fails until HR reconnects Gmail.
