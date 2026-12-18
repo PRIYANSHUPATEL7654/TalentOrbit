@@ -1,3 +1,4 @@
+import os
 import uuid
 import zipfile
 from io import BytesIO
@@ -6,8 +7,11 @@ from pathlib import Path
 
 MAX_RESUME_SIZE = 10 * 1024 * 1024  # 10 MB
 
-RESUME_STORAGE_DIR = (
-    Path(__file__).resolve().parents[1] / "storage" / "resumes"
+# Hosted deployments point this at a persistent disk (e.g. /var/data/resumes);
+# container filesystems are otherwise wiped on every deploy.
+RESUME_STORAGE_DIR = Path(
+    os.getenv("RESUME_STORAGE_DIR")
+    or Path(__file__).resolve().parents[1] / "storage" / "resumes"
 )
 
 

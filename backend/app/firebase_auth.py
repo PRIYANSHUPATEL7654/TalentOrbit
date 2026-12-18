@@ -1,7 +1,24 @@
+import json
+import os
 from pathlib import Path
 
-import firebase_admin
 from firebase_admin import auth, credentials, get_app, initialize_app
+
+
+def _credential():
+    """Service-account credential from inline JSON (hosted) or a file path (local)."""
+    from app.config import settings
+
+    if settings.firebase_service_account_json.strip():
+        return credentials.Certificate(json.loads(settings.firebase_service_account_json))
+
+    credentials_path = Path(settings.firebase_service_account_path)
+    if not credentials_path.is_file():
+        raise RuntimeError(
+            "Firebase service-account file was not found. "
+            "Set FIREBASE_SERVICE_ACCOUNT_PATH or FIREBASE_SERVICE_ACCOUNT_JSON."
+        )
+    return credentials.Certificate(str(credentials_path))
 
 
 def get_firebase_app():
@@ -10,16 +27,14 @@ def get_firebase_app():
     except ValueError:
         from app.config import settings
 
-        credentials_path = Path(settings.firebase_service_account_path)
-
-        if not credentials_path.is_file():
-            raise RuntimeError(
-                "Firebase service-account file was not found. "
-                "Check FIREBASE_SERVICE_ACCOUNT_PATH in the root .env."
+        # Local end-to-end tests run against the Firebase Auth emulator, which
+        # needs only a project id. Production never sets this variable.
+        if os.getenv("FIREBASE_AUTH_EMULATOR_HOST"):
+            return initialize_app(
+                options={"projectId": settings.firebase_project_id or "demo-talentorbit"}
             )
 
-        credential = credentials.Certificate(str(credentials_path))
-        return initialize_app(credential)
+        return initialize_app(_credential())
 
 
 def verify_firebase_id_token(token: str) -> dict:
