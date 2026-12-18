@@ -19,7 +19,11 @@ from app.gmail_service import (
 )
 from app.models import GmailAttachment, GmailMessage
 from app.resume_parser import extract_text
-from app.resume_processing_service import process_pending_resume_attachments
+from app.resume_processing_service import (
+    compute_sha256,
+    find_duplicate_intake,
+    process_pending_resume_attachments,
+)
 from app.resume_storage import RESUME_STORAGE_DIR
 
 
@@ -107,7 +111,9 @@ def process_gmail_inbox_message(
             classification_record = existing_classification
 
         classification_record.thread_id = gmail_message.get("threadId")
-        classification_record.email_body = (email_body or "")[:12000]
+        # Email bodies are used transiently for classification only and are
+        # never stored or shown to HR (data minimization).
+        classification_record.email_body = None
         classification_record.email_category = "uncertain"
         classification_record.confidence = None
         classification_record.requested_role_hint = None
@@ -187,6 +193,53 @@ def process_gmail_inbox_message(
             raise RuntimeError(
                 "Not all supported attachments were successfully stored."
             )
+
+        # Identical resumes that were already processed (for example a
+        # follow-up email re-attaching the same CV) are ignored without any
+        # AI usage and never create a new application.
+        new_selected_attachments = []
+        for attachment_info in selected_attachments:
+            stored_attachment = downloaded_by_gmail_id[
+                attachment_info["attachment_id"]
+            ]
+            file_path = (
+                Path(RESUME_STORAGE_DIR)
+                / (stored_attachment.stored_filename or "")
+            )
+            duplicate = None
+            if stored_attachment.stored_filename and file_path.is_file():
+                duplicate = find_duplicate_intake(
+                    db,
+                    message_record.user_id,
+                    compute_sha256(file_path.read_bytes()),
+                    exclude_attachment_id=stored_attachment.id,
+                )
+            if duplicate is not None:
+                stored_attachment.processing_status = "duplicate"
+                stored_attachment.processing_error = (
+                    "Identical resume content was already processed."
+                )
+                stored_attachment.processed_at = datetime.now(timezone.utc)
+            else:
+                new_selected_attachments.append(attachment_info)
+
+        if not new_selected_attachments:
+            classification_record.processing_status = "completed"
+            classification_record.email_category = "candidate_application"
+            classification_record.classification_summary = (
+                "Every attached resume was already received. The message was "
+                "treated as a follow-up and no new application was created."
+            )
+            classification_record.error_message = None
+            message_record.status = "processed"
+            message_record.processed_at = datetime.now(timezone.utc)
+            db.commit()
+            result["status"] = "processed"
+            result["email_category"] = "duplicate_resume"
+            return result
+
+        db.commit()
+        selected_attachments = new_selected_attachments
 
         # Extract actual document text before asking Gemini to classify.
         classifier_attachments = []
@@ -330,7 +383,7 @@ def process_gmail_inbox_message(
                 "could not be downloaded or validated."
             )
 
-        if len(downloaded_records) < len(selected_attachments):
+        if len(downloaded_by_gmail_id) < len(selected_attachments):
             processing_problems.append(
                 "Not all supported attachments were successfully stored."
             )

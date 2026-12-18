@@ -201,7 +201,8 @@ def test_candidate_can_start_assessment(
     client, db, token = setup_assessment_api
 
     response = client.post(
-        f"/api/v1/assessments/{token}/start"
+        f"/api/v1/assessments/{token}/start",
+        json={"accept_policy": True},
     )
 
     assert response.status_code == 200
@@ -229,7 +230,8 @@ def test_starting_assessment_again_does_not_reset_timer(
     client, _, token = setup_assessment_api
 
     first_response = client.post(
-        f"/api/v1/assessments/{token}/start"
+        f"/api/v1/assessments/{token}/start",
+        json={"accept_policy": True},
     )
 
     assert first_response.status_code == 200
@@ -237,7 +239,8 @@ def test_starting_assessment_again_does_not_reset_timer(
     first_expiry = first_response.json()["expires_at"]
 
     second_response = client.post(
-        f"/api/v1/assessments/{token}/start"
+        f"/api/v1/assessments/{token}/start",
+        json={"accept_policy": True},
     )
 
     assert second_response.status_code == 200
@@ -251,7 +254,8 @@ def test_candidate_can_submit_and_pass_assessment(
     client, db, token = setup_assessment_api
 
     start_response = client.post(
-        f"/api/v1/assessments/{token}/start"
+        f"/api/v1/assessments/{token}/start",
+        json={"accept_policy": True},
     )
 
     assert start_response.status_code == 200
@@ -283,7 +287,8 @@ def test_candidate_can_submit_and_pass_assessment(
     assert assessment.score == 100
     assert assessment.passed is True
     assert assessment.submitted_at is not None
-    assert candidate.status == "assessment_passed"
+    # A passing candidate automatically proceeds to the offer stage.
+    assert candidate.status in {"offer_pending", "offer_sent"}
 
 
 def test_candidate_can_submit_and_fail_assessment(
@@ -292,7 +297,8 @@ def test_candidate_can_submit_and_fail_assessment(
     client, db, token = setup_assessment_api
 
     client.post(
-        f"/api/v1/assessments/{token}/start"
+        f"/api/v1/assessments/{token}/start",
+        json={"accept_policy": True},
     )
 
     response = client.post(
@@ -326,7 +332,8 @@ def test_submission_rejects_invalid_question_index(
     client, _, token = setup_assessment_api
 
     client.post(
-        f"/api/v1/assessments/{token}/start"
+        f"/api/v1/assessments/{token}/start",
+        json={"accept_policy": True},
     )
 
     response = client.post(
@@ -347,7 +354,8 @@ def test_submission_rejects_invalid_option(
     client, _, token = setup_assessment_api
 
     client.post(
-        f"/api/v1/assessments/{token}/start"
+        f"/api/v1/assessments/{token}/start",
+        json={"accept_policy": True},
     )
 
     response = client.post(
@@ -368,7 +376,8 @@ def test_expired_assessment_is_finalized_by_server(
     client, db, token = setup_assessment_api
 
     client.post(
-        f"/api/v1/assessments/{token}/start"
+        f"/api/v1/assessments/{token}/start",
+        json={"accept_policy": True},
     )
 
     assessment = db.get(Assessment, 1)
@@ -378,8 +387,9 @@ def test_expired_assessment_is_finalized_by_server(
         "1": 2,
     }
 
+    # Past the deadline and beyond the submission grace period.
     assessment.expires_at = (
-        datetime.now(timezone.utc) - timedelta(seconds=5)
+        datetime.now(timezone.utc) - timedelta(minutes=5)
     )
 
     db.commit()
@@ -415,7 +425,8 @@ def test_submitted_assessment_cannot_be_submitted_again(
     client, _, token = setup_assessment_api
 
     client.post(
-        f"/api/v1/assessments/{token}/start"
+        f"/api/v1/assessments/{token}/start",
+        json={"accept_policy": True},
     )
 
     first_response = client.post(

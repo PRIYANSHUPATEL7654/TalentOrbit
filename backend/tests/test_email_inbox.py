@@ -263,9 +263,8 @@ def test_hr_can_view_email_details_and_attachments(setup_api):
         "candidate_application"
     )
     assert data["classification"]["confidence"] == 0.97
-    assert data["email_body"] == (
-        "I am applying for the AI Engineer position."
-    )
+    # The HR API never exposes email bodies.
+    assert "email_body" not in data
 
     assert len(data["attachments"]) == 1
     assert data["attachments"][0]["filename"] == (

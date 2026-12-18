@@ -23,17 +23,25 @@ def upgrade() -> None:
     # Confirm that user ID 3 is the active HR account selected for migration.
     connection = op.get_bind()
 
-    hr_user = connection.execute(
-        sa.text(
-            "SELECT role, is_active FROM users WHERE id = :user_id"
-        ),
-        {"user_id": 3},
-    ).first()
+    # Existing jobs (if any) are assigned to user ID 3, the active HR account
+    # selected when this migration was first written. A clean database has no
+    # jobs, so the ownership check is only required when jobs already exist.
+    existing_jobs = connection.execute(
+        sa.text("SELECT COUNT(*) FROM jobs")
+    ).scalar()
 
-    if hr_user is None or hr_user.role != "hr" or not hr_user.is_active:
-        raise RuntimeError(
-            "Migration stopped: user ID 3 is not an active HR account."
-        )
+    if existing_jobs:
+        hr_user = connection.execute(
+            sa.text(
+                "SELECT role, is_active FROM users WHERE id = :user_id"
+            ),
+            {"user_id": 3},
+        ).first()
+
+        if hr_user is None or hr_user.role != "hr" or not hr_user.is_active:
+            raise RuntimeError(
+                "Migration stopped: user ID 3 is not an active HR account."
+            )
 
     # First add the column as nullable so existing jobs remain valid.
     op.add_column(

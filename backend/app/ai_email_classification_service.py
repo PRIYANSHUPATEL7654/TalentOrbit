@@ -7,6 +7,7 @@ from google.genai import types
 
 from app.ai_schemas import EmailClassification
 from app.config import settings
+from app.gemini_client import generate_structured
 
 
 logger = logging.getLogger(__name__)
@@ -164,27 +165,12 @@ Return only structured JSON matching the required schema.
 """
 
     try:
-        client = genai.Client(api_key=settings.gemini_api_key)
-
-        response = client.models.generate_content(
-            model=settings.gemini_model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=EmailClassification,
-                temperature=0.1,
-            ),
+        classification = generate_structured(
+            prompt,
+            EmailClassification,
+            temperature=0.1,
+            operation="email_classification",
         )
-
-        classification = response.parsed
-
-        if classification is None:
-            if not response.text:
-                raise ValueError("Gemini returned an empty response.")
-
-            classification = EmailClassification.model_validate_json(
-                response.text
-            )
 
         # Reject hallucinated, duplicated or missing attachment indexes.
         expected_indexes = set(range(len(safe_attachments)))

@@ -5,10 +5,22 @@ import { registerSW } from 'virtual:pwa-register'
 
 import './index.css'
 import App from './App.tsx'
+import CandidateAssessment from './CandidateAssessment.tsx'
+import OfferResponse from './OfferResponse.tsx'
+import { resolveRoute } from './lib/routes.ts'
+
+// Candidate pages are token-based and never require an HR login.
+const route = resolveRoute(window.location.pathname)
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    {route.kind === 'assessment' ? (
+      <CandidateAssessment token={route.token} />
+    ) : route.kind === 'offer' ? (
+      <OfferResponse token={route.token} />
+    ) : (
+      <App />
+    )}
   </StrictMode>,
 )
 

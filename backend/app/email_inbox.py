@@ -194,11 +194,6 @@ def get_gmail_inbox_message(
             if classification
             else None
         ),
-        "email_body": (
-            classification.email_body
-            if classification
-            else None
-        ),
         "attachments": [
             {
                 "id": attachment.id,

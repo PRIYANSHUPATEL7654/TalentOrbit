@@ -11,7 +11,11 @@ from app.firebase_auth import verify_firebase_id_token
 from app.recruitment import router as recruitment_router
 from app.assessment import router as assessment_router
 from app.email_inbox import router as email_inbox_router
+from app.offers import router as offers_router
 from app.gmail_inbox_processing_service import process_gmail_inbox_message
+from app.recovery_service import run_recruitment_recovery
+from app.job_matching_service import begin_sync_run
+from sqlalchemy import or_, update
 
 from datetime import datetime, timedelta, timezone
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -24,7 +28,6 @@ from app.gmail_service import (
     exchange_authorization_code,
     encrypt_refresh_token,
     build_authenticated_gmail_service,
-    list_resume_messages,
     list_inbox_messages,
     get_message_metadata,
 )
@@ -41,12 +44,13 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.frontend_url],
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 app.include_router(recruitment_router)
 app.include_router(assessment_router)
 app.include_router(email_inbox_router)
+app.include_router(offers_router)
 
 def get_oauth_serializer():
     if not settings.oauth_state_secret:
@@ -280,6 +284,9 @@ def gmail_oauth_callback(
                 google_data["refresh_token"]
             ),
             scopes=list(google_data["scopes"]),
+            # Only messages received after the mailbox was connected are
+            # ever considered; old Gmail history is never imported.
+            recruitment_sync_started_at=datetime.now(timezone.utc),
         )
         db.add(connection)
     else:
@@ -325,8 +332,65 @@ def gmail_connection_status(
         "connected": True,
         "gmail_address": connection.gmail_address,
         "connected_at": connection.connected_at,
+        "can_send": "https://www.googleapis.com/auth/gmail.send"
+        in (connection.scopes or []),
+        "activation_cutoff": connection.recruitment_sync_started_at,
+        "last_sync_started_at": connection.last_sync_started_at,
+        "last_sync_completed_at": connection.last_sync_completed_at,
+        "last_sync_status": connection.last_sync_status,
+        "last_sync_error": connection.last_sync_error,
     }
 
+
+
+def _acquire_sync_lock(db: Session, connection: GmailConnection) -> bool:
+    """Allow only one synchronization per mailbox at a time."""
+
+    now = datetime.now(timezone.utc)
+    acquired = db.execute(
+        update(GmailConnection)
+        .where(
+            GmailConnection.id == connection.id,
+            or_(
+                GmailConnection.sync_locked_until.is_(None),
+                GmailConnection.sync_locked_until < now,
+            ),
+        )
+        .values(
+            sync_locked_until=now + timedelta(minutes=settings.gmail_sync_lock_minutes),
+            last_sync_started_at=now,
+            last_sync_status="running",
+        )
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    db.commit()
+    db.refresh(connection)
+    return acquired == 1
+
+
+def _record_sync_outcome(
+    db: Session,
+    connection_id: int,
+    status_value: str,
+    stats: dict | None = None,
+    error_message: str | None = None,
+) -> None:
+    try:
+        db.rollback()
+        connection = db.get(GmailConnection, connection_id)
+        if connection is None:
+            return
+        connection.sync_locked_until = None
+        connection.last_sync_status = status_value
+        connection.last_sync_error = error_message
+        if stats is not None:
+            connection.last_sync_stats = stats
+        if status_value != "failed":
+            connection.last_sync_completed_at = datetime.now(timezone.utc)
+        db.commit()
+    except Exception:
+        db.rollback()
+        logging.exception("Could not record Gmail sync outcome")
 
 
 @app.post("/api/v1/gmail/sync", tags=["Gmail"])
@@ -334,7 +398,16 @@ def sync_gmail_messages(
     current_user: User = Depends(require_hr),
     db: Session = Depends(get_db),
 ):
-    """Synchronize Gmail messages and process their resume attachments."""
+    """
+    Synchronize new recruitment emails and run the autonomous pipeline.
+
+    - Never imports history from before the activation cutoff.
+    - Looks back at most two days to recover messages missed by a failed sync.
+    - Independently retries previously registered pending/failed messages,
+      even when they are older than the two-day window.
+    - Each message is isolated: one failure never blocks the others.
+    - Finishes with a recovery sweep for evaluations, invitations and offers.
+    """
 
     connection = db.scalar(
         select(GmailConnection).where(
@@ -348,12 +421,20 @@ def sync_gmail_messages(
             detail="Please connect your Gmail account before synchronizing.",
         )
 
+    if not _acquire_sync_lock(db, connection):
+        raise HTTPException(
+            status_code=409,
+            detail="A Gmail synchronization is already running. Please wait.",
+        )
+
+    connection_id = connection.id
+    begin_sync_run()
+
     try:
         gmail_service = build_authenticated_gmail_service(
             connection.encrypted_refresh_token
         )
 
-        # Establish the activation cutoff on the first sync.
         now = datetime.now(timezone.utc)
 
         if connection.recruitment_sync_started_at is None:
@@ -391,9 +472,7 @@ def sync_gmail_messages(
         registered_count = 0
         duplicate_count = 0
         failed_count = 0
-
-        # Keep Gmail IDs so both new and previously registered
-        # messages can have their attachments processed.
+        skipped_before_cutoff = 0
         gmail_message_ids = []
 
         for message in messages:
@@ -414,16 +493,16 @@ def sync_gmail_messages(
                     )
 
                     if received_at < effective_cutoff:
+                        skipped_before_cutoff += 1
                         continue
-
 
                 statement = (
                     pg_insert(GmailMessage)
                     .values(
                         user_id=current_user.id,
                         gmail_message_id=metadata["gmail_message_id"],
-                        sender=metadata.get("sender"),
-                        subject=metadata.get("subject"),
+                        sender=(metadata.get("sender") or "")[:255] or None,
+                        subject=(metadata.get("subject") or "")[:998] or None,
                         received_at=received_at,
                         status="pending",
                     )
@@ -455,37 +534,52 @@ def sync_gmail_messages(
                     "Failed to register Gmail message metadata"
                 )
 
-        # Save all newly registered message records before
-        # starting attachment processing.
         db.commit()
 
-        # Retrieve both new and existing message records.
+        # Messages in the current window, plus earlier registered messages
+        # that are still pending or failed (independent retry).
         message_records = db.scalars(
-            select(GmailMessage).where(
+            select(GmailMessage)
+            .where(
                 GmailMessage.user_id == current_user.id,
-                GmailMessage.gmail_message_id.in_(gmail_message_ids),
+                or_(
+                    GmailMessage.gmail_message_id.in_(gmail_message_ids),
+                    GmailMessage.status.in_(("pending", "failed")),
+                ),
             )
+            .order_by(GmailMessage.id)
         ).all()
 
-        attachment_totals = {
-            "attachments_found": 0,
-            "downloaded": 0,
-            "duplicates_skipped": 0,
-            "failed": 0,
-        }
-        resume_processing_totals = {
-            "found": 0,
-            "processed": 0,
-            "failed": 0,
-            "already_processed": 0,
-        }
+        attachment_totals = {"attachments_found": 0, "downloaded": 0}
+        resumes_processed = 0
+        resume_processing_failed = 0
         matches_evaluated_total = 0
         notifications_created_total = 0
         attachment_processing_failed_messages = 0
+        retried_messages = 0
+        abandoned_messages = 0
 
-        # Run each message through the complete autonomous pipeline.
         for message_record in message_records:
+            if message_record.status == "processed":
+                continue
+
+            if (
+                message_record.status == "failed"
+                and (message_record.processing_attempts or 0)
+                >= settings.gmail_message_max_attempts
+            ):
+                abandoned_messages += 1
+                continue
+
+            if message_record.gmail_message_id not in gmail_message_ids:
+                retried_messages += 1
+
             try:
+                message_record.processing_attempts = (
+                    message_record.processing_attempts or 0
+                ) + 1
+                db.commit()
+
                 result = process_gmail_inbox_message(
                     db=db,
                     gmail_service=gmail_service,
@@ -494,8 +588,8 @@ def sync_gmail_messages(
 
                 attachment_totals["attachments_found"] += result.get("attachments_found", 0)
                 attachment_totals["downloaded"] += result.get("attachments_downloaded", 0)
-                resume_processing_totals["processed"] += result.get("resumes_processed", 0)
-                resume_processing_totals["failed"] += result.get("resume_processing_failed", 0)
+                resumes_processed += result.get("resumes_processed", 0)
+                resume_processing_failed += result.get("resume_processing_failed", 0)
                 matches_evaluated_total += result.get("matches_evaluated", 0)
 
                 if result.get("notification_created"):
@@ -512,36 +606,70 @@ def sync_gmail_messages(
                     message_record.gmail_message_id,
                 )
 
+        try:
+            recovery = run_recruitment_recovery(
+                db, current_user.id, gmail_service=gmail_service
+            )
+        except Exception:
+            db.rollback()
+            logging.exception("Recruitment recovery sweep failed")
+            recovery = {"errors": 1}
+
+        stats = {
+            "messages_found": len(messages),
+            "new_messages_registered": registered_count,
+            "retried_messages": retried_messages,
+            "failed_messages": failed_count + attachment_processing_failed_messages,
+            "resumes_processed": resumes_processed,
+            "matches_evaluated": matches_evaluated_total,
+            "recovery": recovery,
+        }
+        outcome = (
+            "completed_with_errors"
+            if (failed_count or attachment_processing_failed_messages)
+            else "completed"
+        )
+        _record_sync_outcome(db, connection_id, outcome, stats)
+
         return {
             "success": True,
+            "status": outcome,
             "gmail_address": connection.gmail_address,
             "messages_found": len(messages),
             "pages_fetched": pages_fetched,
             "new_messages_registered": registered_count,
             "duplicates_skipped": duplicate_count,
+            "skipped_before_cutoff": skipped_before_cutoff,
             "failed_messages": failed_count,
+            "retried_messages": retried_messages,
+            "abandoned_messages": abandoned_messages,
             "attachments_found": attachment_totals["attachments_found"],
             "attachments_downloaded": attachment_totals["downloaded"],
-            "duplicate_attachments_skipped": attachment_totals[
-                "duplicates_skipped"
-            ],
-            "failed_attachments": attachment_totals["failed"],
             "attachment_processing_failed_messages": (
                 attachment_processing_failed_messages
             ),
-            "resume_attachments_found": resume_processing_totals["found"],
-            "resumes_processed": resume_processing_totals["processed"],
-            "resume_processing_failed": resume_processing_totals["failed"],
-            "previous_intakes_found": resume_processing_totals["already_processed"],
+            "resumes_processed": resumes_processed,
+            "resume_processing_failed": resume_processing_failed,
             "matches_evaluated": matches_evaluated_total,
             "notifications_created": notifications_created_total,
-            "message": "Gmail synchronization and attachment processing completed.",
+            "recovery": recovery,
+            "message": "Gmail synchronization and recruitment processing completed.",
         }
 
-    except Exception:
+    except Exception as exc:
         db.rollback()
 
         logging.exception("Gmail inbox synchronization failed")
+        _record_sync_outcome(
+            db,
+            connection_id,
+            "failed",
+            error_message=(
+                "Gmail could not be reached or authorization has expired "
+                f"({type(exc).__name__}). Registered messages are kept and "
+                "will be retried on the next sync."
+            ),
+        )
 
         raise HTTPException(
             status_code=502,

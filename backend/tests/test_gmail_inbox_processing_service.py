@@ -221,7 +221,8 @@ def test_candidate_email_with_valid_resume_is_processed(
     assert classification.processing_status == "completed"
     assert classification.review_status == "not_required"
     assert classification.thread_id == "thread-001"
-    assert classification.email_body is not None
+    # Email bodies are never persisted (data minimization).
+    assert classification.email_body is None
 
     assert attachment.status == "downloaded"
     assert message.status == "processed"

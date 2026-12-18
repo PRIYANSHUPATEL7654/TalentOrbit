@@ -1,4 +1,5 @@
 
+import os
 import re
 from io import BytesIO
 from pathlib import Path
@@ -8,9 +9,14 @@ import pymupdf
 import pytesseract
 from PIL import Image
 
-pytesseract.pytesseract.tesseract_cmd = (
-    r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+# Use TESSERACT_CMD when set, otherwise the default Windows install location
+# if present, otherwise rely on tesseract being on PATH.
+_DEFAULT_WINDOWS_TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+_tesseract_cmd = os.getenv("TESSERACT_CMD") or (
+    _DEFAULT_WINDOWS_TESSERACT if os.path.isfile(_DEFAULT_WINDOWS_TESSERACT) else None
 )
+if _tesseract_cmd:
+    pytesseract.pytesseract.tesseract_cmd = _tesseract_cmd
 
 SKILL_KEYWORDS = [
     "python", "java", "sql", "mysql", "postgresql",
@@ -190,6 +196,76 @@ def extract_education(text: str) -> str | None:
     return None
 
 
+SECTION_HEADINGS = {
+    "experience": (
+        "work experience", "professional experience", "experience",
+        "employment history", "internships", "internship",
+    ),
+    "projects": ("projects", "academic projects", "personal projects", "key projects"),
+    "certifications": ("certifications", "certificates", "licenses & certifications", "courses"),
+    "achievements": ("achievements", "awards", "honors", "honours", "accomplishments"),
+    "education": ("education", "academic background", "qualifications"),
+    "skills": ("skills", "technical skills", "core competencies"),
+}
+
+_HEADING_LOOKUP = {
+    heading: section
+    for section, headings in SECTION_HEADINGS.items()
+    for heading in headings
+}
+
+MAX_SECTION_ITEMS = 25
+
+
+def _normalize_heading(line: str) -> str | None:
+    candidate = re.sub(r"[^a-z& ]", "", line.strip().lower()).strip()
+    if not candidate or len(candidate) > 40:
+        return None
+    return _HEADING_LOOKUP.get(candidate)
+
+
+def extract_sections(text: str) -> dict[str, list[str]]:
+    """
+    Split resume text into common sections using heading heuristics.
+
+    Returns short, de-duplicated line items per section. Content is never
+    invented: every item is a line copied from the resume.
+    """
+
+    sections: dict[str, list[str]] = {name: [] for name in SECTION_HEADINGS}
+    current: str | None = None
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip(" \t\u2022-*\u25cf\u25aa")
+        if not line:
+            continue
+
+        heading = _normalize_heading(line)
+        if heading:
+            current = heading
+            continue
+
+        if current and len(sections[current]) < MAX_SECTION_ITEMS:
+            item = line[:300]
+            if item not in sections[current]:
+                sections[current].append(item)
+
+    return {
+        "experience": sections["experience"],
+        "projects": sections["projects"],
+        "certifications": sections["certifications"],
+        "achievements": sections["achievements"],
+        "education_details": sections["education"],
+    }
+
+
+def normalize_email(value: str | None) -> str | None:
+    if not value:
+        return None
+    value = value.strip().lower()
+    return value if re.fullmatch(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", value) else None
+
+
 def parse_resume(filename: str, content: bytes) -> dict:
     """Extract structured candidate information from a resume."""
 
@@ -197,11 +273,12 @@ def parse_resume(filename: str, content: bytes) -> dict:
 
     return {
         "full_name": extract_name(text),
-        "email": extract_email(text),
+        "email": normalize_email(extract_email(text)),
         "phone": extract_phone(text),
         "skills": extract_skills(text),
         "experience_years": extract_experience(text),
         "education": extract_education(text),
+        "sections": extract_sections(text),
     }
 
 

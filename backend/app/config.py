@@ -24,6 +24,20 @@ class Settings(BaseSettings):
     oauth_state_secret: str = ""
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
+    gemini_max_attempts: int = 3
+    gemini_retry_base_seconds: float = 2.0
+    gemini_timeout_seconds: float = 120.0
+
+    # Recruitment automation
+    assessment_submit_grace_seconds: int = 20
+    assessment_violation_debounce_seconds: int = 3
+    gmail_message_max_attempts: int = 5
+    job_match_max_attempts: int = 5
+    delivery_max_attempts: int = 10
+    gmail_sync_lock_minutes: int = 15
+
+    # Public token endpoint rate limiting (requests per minute per client)
+    public_rate_limit_per_minute: int = 120
     model_config = SettingsConfigDict(
         env_file=ROOT_ENV_FILE,
         env_file_encoding="utf-8",

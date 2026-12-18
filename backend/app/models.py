@@ -3,6 +3,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -44,6 +45,13 @@ class User(Base):
 
 class Job(Base):
     __tablename__ = "jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "allocated_positions >= 0 AND allocated_positions <= total_positions",
+            name="ck_jobs_allocated_positions_range",
+        ),
+        CheckConstraint("total_positions >= 1", name="ck_jobs_total_positions_min"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
     created_by_user_id: Mapped[int] = mapped_column(
@@ -95,6 +103,15 @@ class Job(Base):
     offer_terms: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     offer_validity_days: Mapped[int] = mapped_column(
         Integer, nullable=False, default=7, server_default="7"
+    )
+    required_qualifications: Mapped[list | None] = mapped_column(
+        JSON, nullable=True
+    )
+    assessment_max_violations: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=3, server_default="3"
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, onupdate=func.now()
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -160,6 +177,12 @@ class Candidate(Base):
     status: Mapped[str] = mapped_column(
         String(30), nullable=False, default="review"
     )
+    ats_evaluation_version: Mapped[str | None] = mapped_column(
+        String(30), nullable=True
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, onupdate=func.now()
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -199,6 +222,21 @@ class GmailConnection(Base):
     )
 
     recruitment_sync_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    last_sync_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_sync_completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_sync_status: Mapped[str | None] = mapped_column(
+        String(30), nullable=True
+    )
+    last_sync_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_sync_stats: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    sync_locked_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     connected_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -271,6 +309,10 @@ class GmailMessage(Base):
     processed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
+    )
+
+    processing_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
     )
 
     created_at: Mapped[datetime] = mapped_column(
@@ -433,6 +475,17 @@ class ResumeIntake(Base):
         nullable=True,
     )
 
+    content_sha256: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+    )
+
+    structured_data: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
     processing_status: Mapped[str] = mapped_column(
         String(40),
         nullable=False,
@@ -523,6 +576,9 @@ class JobMatch(Base):
         index=True,
     )
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempt_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -589,8 +645,125 @@ class Assessment(Base):
     sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    violation_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    max_violations: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=3, server_default="3"
+    )
+    last_violation_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    policy_accepted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    answers_saved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    termination_reason: Mapped[str | None] = mapped_column(
+        String(100), nullable=True
+    )
+    delivery_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    last_delivery_error: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
         server_default=func.now(),
+    )
+
+
+class AssessmentIntegrityEvent(Base):
+    """Auditable record of every integrity signal reported by a candidate browser."""
+
+    __tablename__ = "assessment_integrity_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    assessment_id: Mapped[int] = mapped_column(
+        ForeignKey("assessments.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    event_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    counted: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    violation_number: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    action: Mapped[str] = mapped_column(String(30), nullable=False)
+    client_reported_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+
+class Offer(Base):
+    """Employment offer generated automatically after a passed assessment."""
+
+    __tablename__ = "offers"
+    __table_args__ = (
+        UniqueConstraint("candidate_id", name="uq_offer_candidate"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    candidate_id: Mapped[int] = mapped_column(
+        ForeignKey("candidates.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    job_id: Mapped[int] = mapped_column(
+        ForeignKey("jobs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    assessment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("assessments.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    token_hash: Mapped[str] = mapped_column(
+        String(64), nullable=False, unique=True, index=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(30), nullable=False, index=True
+    )
+    terms: Mapped[dict] = mapped_column(JSON, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    delivery_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    last_delivery_error: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
+    sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    responded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    position_allocated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, onupdate=func.now()
     )
