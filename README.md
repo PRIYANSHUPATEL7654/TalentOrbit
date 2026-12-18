@@ -360,6 +360,19 @@ The suite runs one complete cycle through the UI:
 
 Every one of these checks also runs in GitHub Actions (`.github/workflows/ci.yml`).
 
+**Live end-to-end run (2026-12-18).** This run used real Gmail and Gemini against a disposable copy of the production database. Guards allowed email only to the recruitment mailbox and capped Gemini usage. The run went:
+
+1. A real application email arrived, and Gemini classified it.
+2. ATS scored the resume **97/100**.
+3. Gemini generated 45 distinct questions in 3 batches: 13 easy, 22 medium, 10 hard.
+4. A real invitation email was sent.
+5. The assessment was taken in Chromium. A warning fired, all answers were restored after a refresh, and the score was 40/45 = **88.89%**, a pass.
+6. A real offer email was sent.
+7. The offer was accepted, and the position was allocated (1/1).
+8. A second response on the same offer was refused with HTTP 409.
+
+During the run, Gemini's main model was overloaded (HTTP 503/504). This led to two changes: the optional `GEMINI_FALLBACK_MODEL`, and generating questions in batches. With both in place, the run completed.
+
 ## Deployment
 
 The project deploys to **Render** (API and PostgreSQL) and **Firebase Hosting** (frontend), using GitHub Actions for CI/CD. Every push to `main` that passes CI is deployed automatically. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for setup, costs and rollback.

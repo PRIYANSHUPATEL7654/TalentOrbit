@@ -37,6 +37,6 @@ Each row compares the baseline with the state after this work.
 
 ## Not verified in this environment
 
-- **Real Gmail, Gemini and Firebase calls.** They need live credentials and may be billable. The tests mock all three.
+- **Real Gmail and Gemini:** verified once on 2026-12-18 with a full live run on a disposable copy of the database (see README §21). Real Firebase sign-in in production was not exercised; the browser tests use the Firebase Auth emulator.
 - **Migration on the live database.** `f3a9c2d1b7e4` was **not** applied to the live `talentorbit` database. The README gives the backup and upgrade commands.
 - **Clean install on another machine.** The release ZIP was extracted into an empty folder **on this machine**. A fresh venv and `npm ci` passed all backend tests, frontend lint, tests and the build. A different machine, and a run with live credentials, were not tested.
